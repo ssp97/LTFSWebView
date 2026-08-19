@@ -473,9 +473,26 @@ def import_schema(
                     for key, value in _media_report_values(report).items():
                         setattr(tape, key, value)
                 else:
-                    tape.capacity_source = "file_length_sum"
-                    tape.capacity_bytes = None
-                    tape.free_bytes = None
+                    # No media report: fall back to LTO capacity estimate if we
+                    # know the generation (from barcode / manual), otherwise
+                    # keep the legacy file_length_sum marker (no total capacity).
+                    try:
+                        from .capacity import estimate_tape_capacity
+                    except ImportError:
+                        estimate_tape_capacity = None  # type: ignore
+                    estimated = None
+                    if estimate_tape_capacity is not None:
+                        # Use the effective tape generation (respects manual flag)
+                        estimated = estimate_tape_capacity(tape.lto_generation, used_bytes)
+                    if estimated is not None and estimated[0] is not None:
+                        cap, free, est_source = estimated
+                        tape.capacity_bytes = cap
+                        tape.free_bytes = free
+                        tape.capacity_source = est_source
+                    else:
+                        tape.capacity_source = "file_length_sum"
+                        tape.capacity_bytes = None
+                        tape.free_bytes = None
 
                 _ensure_source_record(session, source, stat_result, "imported", None, True)
                 _record_event(

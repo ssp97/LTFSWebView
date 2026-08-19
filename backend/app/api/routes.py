@@ -350,6 +350,32 @@ def update_tape(tape_id: int, request: Request, values: dict = Body(...)) -> dic
             if has_lto_generation:
                 tape.lto_generation = lto_generation
                 tape.lto_generation_manual = True
+                # Re-estimate capacity when the LTO generation is manually corrected
+                # and no authoritative media report exists.  Media reports remain
+                # the source of truth and are not overwritten by an estimate.
+                if tape.capacity_source != "media_report":
+                    has_report = session.scalar(
+                        select(MediaReport.id).where(MediaReport.tape_id == tape.id).limit(1)
+                    ) is not None
+                    if not has_report:
+                        try:
+                            from ..services.capacity import estimate_tape_capacity
+
+                            cap, free, source = estimate_tape_capacity(
+                                tape.lto_generation, tape.used_bytes
+                            )
+                            if cap is not None:
+                                tape.capacity_bytes = cap
+                                tape.free_bytes = free
+                                tape.capacity_source = source
+                            else:
+                                # Unknown generation -> no estimate
+                                tape.capacity_bytes = None
+                                tape.free_bytes = None
+                                tape.capacity_source = "file_length_sum"
+                        except Exception:
+                            # Estimation must never break the metadata update
+                            pass
             payload = _tape_detail_payload(session, tape)
         return payload
     finally:

@@ -79,6 +79,17 @@ def create_app() -> FastAPI:
     def startup() -> None:
         active_engine = app.state.engine
         initialize_database(active_engine)
+        # Best-effort backfill for legacy tapes that have LTO generation but
+        # no authoritative media report.  Uses the same LTFS/native estimate
+        # as the importer so existing rows become searchable with capacity.
+        try:
+            from .services.capacity import backfill_tape_estimates
+
+            backfilled = backfill_tape_estimates(active_engine)
+            if backfilled:
+                logger.info("backfilled %d tape(s) with LTO capacity estimates", backfilled)
+        except Exception as exc:  # pragma: no cover
+            logger.warning("LTO capacity backfill failed: %s", exc)
         runtime_session = app.state.session_factory()
         try:
             runtime_config = load_runtime_config(runtime_session, app.state.config)
