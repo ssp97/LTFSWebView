@@ -10,6 +10,7 @@ const { t } = useI18n()
 const keyword = ref('')
 const extension = ref('')
 const tapeId = ref('')
+const entryType = ref<'all' | 'file' | 'directory'>('all')
 const sort = ref('name')
 const order = ref('asc')
 const page = ref(1)
@@ -26,6 +27,7 @@ async function search() {
     if (keyword.value.trim()) params.set('q', keyword.value.trim())
     if (extension.value.trim()) params.set('extension', extension.value.trim())
     if (tapeId.value) params.set('tape_id', tapeId.value)
+    params.set('entry_type', entryType.value)
     results.value = await getJson<Page<FileRecord>>(`/api/files/search?${params}`)
     error.value = null
   } catch (cause) {
@@ -40,7 +42,7 @@ function changePage(next: number) {
   search()
 }
 
-watch([sort, order], () => { page.value = 1; search() })
+watch([sort, order, entryType], () => { page.value = 1; search() })
 onMounted(async () => {
   try {
     const response = await getJson<{ items: Tape[] }>('/api/tapes?page_size=200')
@@ -60,8 +62,13 @@ onMounted(async () => {
     </div>
     <form class="search-bar panel" @submit.prevent="page = 1; search()">
        <input v-model="keyword" class="input search-input" type="search" :placeholder="t('searchNamesPaths')" autofocus />
-       <input v-model="extension" class="input extension-input" placeholder=".zip" :aria-label="t('extension')" />
-       <select v-model="tapeId" class="input select-input" :aria-label="t('tape')">
+        <input v-model="extension" class="input extension-input" placeholder=".zip" :aria-label="t('extension')" :disabled="entryType === 'directory'" />
+        <select v-model="entryType" class="input select-input" :aria-label="t('entryType')">
+          <option value="all">{{ t('allEntryTypes') }}</option>
+          <option value="file">{{ t('file') }}</option>
+          <option value="directory">{{ t('directory') }}</option>
+        </select>
+        <select v-model="tapeId" class="input select-input" :aria-label="t('tape')">
          <option value="">{{ t('allTapes') }}</option>
          <option v-for="tape in tapes" :key="tape.id" :value="String(tape.id)">{{ tape.barcode || `${t('tape')} ${tape.id}` }}</option>
        </select>
@@ -76,7 +83,7 @@ onMounted(async () => {
            <thead><tr><th>{{ t('name') }}</th><th>{{ t('path') }}</th><th>{{ t('tape') }}</th><th>{{ t('size') }}</th><th>{{ t('modified') }}</th></tr></thead>
           <tbody>
             <tr v-for="item in results.items" :key="item.id">
-               <td><span :class="['file-kind', item.is_directory ? 'folder-kind' : '']">{{ item.is_directory ? t('dirShort') : t('fileShort') }}</span><strong>{{ item.name }}</strong></td>
+                <td><span :class="['file-kind', item.is_directory ? 'folder-kind' : '']">{{ item.is_directory ? t('dirShort') : t('fileShort') }}</span><strong><RouterLink v-if="item.is_directory" class="table-link" :to="{ path: `/tapes/${item.tape_id}`, query: { path: item.path } }">{{ item.name }}</RouterLink><template v-else>{{ item.name }}</template></strong></td>
               <td class="muted truncate">{{ item.path }}</td>
                <td><RouterLink class="table-link" :to="`/tapes/${item.tape_id}`">{{ item.tape_barcode || `${t('tape')} ${item.tape_id}` }}</RouterLink></td>
               <td>{{ item.is_directory ? '--' : formatBytes(item.size_bytes) }}</td>

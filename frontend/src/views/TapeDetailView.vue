@@ -17,6 +17,10 @@ const loading = ref(false)
 
 const breadcrumbs = computed(() => currentPath.value ? currentPath.value.split('/').filter(Boolean) : [])
 
+function pathFromRoute() {
+  return typeof route.query.path === 'string' ? route.query.path : ''
+}
+
 async function load() {
   loading.value = true
   try {
@@ -52,8 +56,8 @@ function root() {
   load()
 }
 
-watch(() => route.params.id, () => { currentPath.value = ''; load() })
-onMounted(load)
+watch(() => [route.params.id, route.query.path], () => { currentPath.value = pathFromRoute(); load() })
+onMounted(() => { currentPath.value = pathFromRoute(); load() })
 </script>
 
 <template>

@@ -44,10 +44,17 @@ def test_catalog_api_is_paginated(tmp_path: Path) -> None:
             tapes = client.get("/api/tapes?page_size=1")
             search = client.get("/api/files/search?q=报告&page_size=1")
             details = client.get("/api/tapes/1/files?page_size=2")
-        assert tapes.status_code == 200
-        assert tapes.json()["total"] == 1
-        assert search.json()["items"][0]["path"] == "资料 2026/报告.final.ZIP"
-        assert details.json()["total"] == 2
+            assert tapes.status_code == 200
+            assert tapes.json()["total"] == 1
+            assert search.json()["items"][0]["path"] == "资料 2026/报告.final.ZIP"
+            folders = client.get(
+                "/api/files/search?q=资料&entry_type=directory&extension=.zip&page_size=1"
+            )
+            assert details.json()["total"] == 2
+            assert folders.status_code == 200
+            assert folders.json()["total"] == 1
+            assert folders.json()["items"][0]["path"] == "资料 2026"
+            assert folders.json()["items"][0]["is_directory"] is True
     finally:
         app.state.config = old_config
         app.state.engine = old_engine

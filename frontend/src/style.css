@@ -97,6 +97,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .search-bar { display: flex; gap: 9px; align-items: center; padding: 12px; }
 .input { width: 100%; min-height: 37px; padding: 0 11px; color: #dce7ee; background: #101a22; border: 1px solid #304250; border-radius: 6px; outline: none; font-size: 12px; }
 .input:focus { border-color: #79b873; box-shadow: 0 0 0 2px rgba(158, 228, 147, 0.1); }
+.input:disabled { cursor: not-allowed; opacity: 0.55; }
 .search-input { flex: 1; }
 .extension-input { width: 82px; }
 .select-input { width: 190px; }

@@ -339,6 +339,7 @@ def search_files(
     q: Optional[str] = None,
     tape_id: Optional[int] = None,
     extension: Optional[str] = None,
+    entry_type: str = Query("file", regex="^(all|file|directory)$"),
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
     sort: str = Query("name"),
@@ -347,9 +348,19 @@ def search_files(
     page, page_size, offset = _page_values(page, page_size)
     session = request.app.state.session_factory()
     try:
-        query, count_query = _file_query(session, tape_id, q, extension, None)
-        query = query.where(FileRecord.is_directory.is_(False))
-        count_query = count_query.where(FileRecord.is_directory.is_(False))
+        query, count_query = _file_query(
+            session,
+            tape_id,
+            q,
+            None if entry_type == "directory" else extension,
+            None,
+        )
+        if entry_type == "file":
+            query = query.where(FileRecord.is_directory.is_(False))
+            count_query = count_query.where(FileRecord.is_directory.is_(False))
+        elif entry_type == "directory":
+            query = query.where(FileRecord.is_directory.is_(True))
+            count_query = count_query.where(FileRecord.is_directory.is_(True))
         sort_column = {
             "name": FileRecord.name,
             "path": FileRecord.path,
