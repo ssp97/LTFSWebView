@@ -10,6 +10,8 @@ export interface Tape {
   barcode: string | null
   volume_uuid: string | null
   label: string | null
+  name: string | null
+  notes: string | null
   generation: number | null
   capacity_bytes: number | null
   used_bytes: number | null
@@ -37,6 +39,7 @@ export interface FileRecord {
   id: number
   tape_id: number
   tape_barcode: string | null
+  tape_name: string | null
   snapshot_id: number
   path: string
   parent_path: string

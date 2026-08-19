@@ -21,6 +21,8 @@ class Tape(Base):
     barcode = Column(String(255), nullable=True, index=True)
     volume_uuid = Column(String(255), nullable=True, index=True)
     label = Column(String(255), nullable=True)
+    name = Column(String(255), nullable=True)
+    notes = Column(Text, nullable=True)
     generation = Column(Integer, nullable=True)
     capacity_bytes = Column(Integer, nullable=True)
     used_bytes = Column(Integer, nullable=True)

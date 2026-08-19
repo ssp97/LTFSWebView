@@ -20,7 +20,7 @@ python -m pytest backend/tests -q
 git diff --check
 ```
 
-The backend test suite currently passes with 19 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, tape deletion, clearing source schema files, and FTS fallback to LIKE when the derived index is absent.
+The backend test suite currently passes with 20 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, tape metadata editing, user metadata preservation during reimport, tape deletion, clearing source schema files, and FTS fallback to LIKE when the derived index is absent.
 
 Backend startup (`backend/app/main.py:34`) calls `initialize_database` which incrementally creates the B-Tree indexes `ix_files_tape_browse`, `ix_files_recent_file`, `ix_ingest_events_recent`, `ix_media_reports_latest`, `ix_tape_snapshots_source_file` (`backend/app/db/models.py:60`, `backend/app/db/session.py:38`). Production migration verified on `data/ltfs.db` (1,622,602 files):
 

@@ -30,6 +30,10 @@ function chooseFile() {
   fileInput.value?.click()
 }
 
+function displayName(tape: Tape) {
+  return tape.name || tape.barcode || t('unlabelledTape')
+}
+
 async function importFile(event: Event) {
   const input = event.target as HTMLInputElement
   const file = input.files?.[0]
@@ -51,7 +55,7 @@ async function importFile(event: Event) {
 }
 
 async function removeTape(tape: Tape) {
-  const name = tape.barcode || t('unlabelledTape')
+  const name = displayName(tape)
   if (!window.confirm(t('confirmDeleteTape', { name }))) return
 
   deleting.value = tape.id
@@ -82,9 +86,11 @@ onMounted(load)
          <div v-for="tape in data.items" :key="tape.id" class="tape-card">
            <RouterLink :to="`/tapes/${tape.id}`" class="tape-card-link">
             <div class="tape-card-top"><span class="tape-icon">LTO</span><span class="badge badge-green">{{ translateStatus(tape.status, t) }}</span></div>
-            <h3>{{ tape.barcode || t('unlabelledTape') }}</h3>
-            <p class="muted truncate">{{ tape.volume_uuid || t('noVolumeUuid') }}</p>
-            <div class="tape-stats"><span><small>{{ t('generation') }}</small><strong>GEN {{ tape.generation ?? '--' }}</strong></span><span><small>{{ t('files') }}</small><strong>{{ formatNumber(tape.file_count) }}</strong></span></div>
+             <h3>{{ displayName(tape) }}</h3>
+             <p v-if="tape.name && tape.barcode" class="muted mono truncate">{{ tape.barcode }}</p>
+             <p class="muted truncate">{{ tape.volume_uuid || t('noVolumeUuid') }}</p>
+             <p v-if="tape.notes" class="tape-card-notes">{{ tape.notes }}</p>
+             <div class="tape-stats"><span><small>{{ t('generation') }}</small><strong>GEN {{ tape.generation ?? '--' }}</strong></span><span><small>{{ t('files') }}</small><strong>{{ formatNumber(tape.file_count) }}</strong></span></div>
             <div class="capacity-line"><span>{{ t('used') }} {{ formatBytes(tape.used_bytes) }}</span><span>{{ formatBytes(tape.free_bytes) }} {{ t('free') }}</span></div>
             <div class="capacity-track"><span :style="{ width: tape.capacity_bytes ? `${Math.min(100, ((tape.used_bytes || 0) / tape.capacity_bytes) * 100)}%` : '0%' }"></span></div>
             <small class="muted">{{ t('indexed') }} {{ formatDate(tape.last_indexed_at) }}</small>

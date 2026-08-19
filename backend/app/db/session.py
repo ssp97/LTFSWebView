@@ -37,6 +37,15 @@ def create_engine_for_config(config: AppConfig) -> Engine:
 
 def initialize_database(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    # create_all does not add columns to tables that already exist.
+    with engine.begin() as connection:
+        existing_tape_columns = {
+            row[1] for row in connection.execute(text("PRAGMA table_info(tapes)"))
+        }
+        if "name" not in existing_tape_columns:
+            connection.execute(text("ALTER TABLE tapes ADD COLUMN name VARCHAR(255)"))
+        if "notes" not in existing_tape_columns:
+            connection.execute(text("ALTER TABLE tapes ADD COLUMN notes TEXT"))
     # create_all does not add indexes to tables that already exist.
     with engine.begin() as connection:
         for table in Base.metadata.tables.values():

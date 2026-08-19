@@ -55,6 +55,10 @@ def test_import_replaces_snapshot_and_duplicate_is_ignored(tmp_path: Path) -> No
         session.close()
 
 
+
+
+
+
 def test_stale_snapshot_does_not_replace_active_data(tmp_path: Path) -> None:
     config, engine = _database(tmp_path)
     assert import_schema(engine, SCHEMA, config, CM).status == "success"
@@ -69,6 +73,29 @@ def test_stale_snapshot_does_not_replace_active_data(tmp_path: Path) -> None:
         tape = session.scalar(select(Tape))
         assert tape.generation == 4
         assert session.scalar(select(FileRecord.path).where(FileRecord.tape_id == tape.id)) == "readme.txt"
+    finally:
+        session.close()
+
+
+def test_import_preserves_user_tape_metadata(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    assert import_schema(engine, SCHEMA, config, CM).status == "success"
+
+    session = session_factory(engine)()
+    try:
+        with session.begin():
+            tape = session.scalar(select(Tape))
+            tape.name = "项目归档"
+            tape.notes = "不要覆盖"
+    finally:
+        session.close()
+
+    assert import_schema(engine, SCHEMA, config, CM, force=True).status == "success"
+    session = session_factory(engine)()
+    try:
+        tape = session.scalar(select(Tape))
+        assert tape.name == "项目归档"
+        assert tape.notes == "不要覆盖"
     finally:
         session.close()
 

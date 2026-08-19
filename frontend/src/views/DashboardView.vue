@@ -94,10 +94,10 @@ onMounted(load)
        <div class="panel-heading"><h3>{{ t('tapeUsage') }}</h3><RouterLink class="text-link" to="/tapes">{{ t('openCatalog') }}</RouterLink></div>
       <div class="table-wrap">
         <table>
-           <thead><tr><th>{{ t('barcode') }}</th><th>{{ t('lto') }}</th><th>{{ t('generation') }}</th><th>{{ t('files') }}</th><th>{{ t('used') }}</th><th>{{ t('free') }}</th></tr></thead>
+            <thead><tr><th>{{ t('tapeName') }}</th><th>{{ t('lto') }}</th><th>{{ t('generation') }}</th><th>{{ t('files') }}</th><th>{{ t('used') }}</th><th>{{ t('free') }}</th></tr></thead>
           <tbody>
             <tr v-for="tape in dashboard.tapes.slice(0, 8)" :key="tape.id">
-               <td><RouterLink class="table-link" :to="`/tapes/${tape.id}`">{{ tape.barcode || t('unlabelled') }}</RouterLink></td>
+                <td><RouterLink class="table-link" :to="`/tapes/${tape.id}`">{{ tape.name || tape.barcode || t('unlabelled') }}</RouterLink><small v-if="tape.name && tape.barcode" class="table-subline mono">{{ tape.barcode }}</small></td>
               <td>{{ tape.lto_generation ? `LTO-${tape.lto_generation}` : '--' }}</td>
               <td>GEN {{ tape.generation ?? '--' }}</td>
               <td>{{ formatNumber(tape.file_count) }}</td>
@@ -111,7 +111,7 @@ onMounted(load)
     </article>
     <article v-if="dashboard" class="panel">
        <div class="panel-heading"><h3>{{ t('recentFiles') }}</h3><RouterLink class="text-link" to="/search">{{ t('searchCatalog') }}</RouterLink></div>
-       <div v-if="dashboard.recent_files.length" class="table-wrap"><table><thead><tr><th>{{ t('name') }}</th><th>{{ t('tape') }}</th><th>{{ t('size') }}</th><th>{{ t('modified') }}</th></tr></thead><tbody><tr v-for="item in dashboard.recent_files.slice(0, 6)" :key="item.id"><td><strong>{{ item.name }}</strong><small class="table-subline">{{ item.path }}</small></td><td><RouterLink class="table-link" :to="`/tapes/${item.tape_id}`">{{ item.tape_barcode || `${t('tape')} ${item.tape_id}` }}</RouterLink></td><td>{{ formatBytes(item.size_bytes) }}</td><td>{{ formatDate(item.modified_at) }}</td></tr></tbody></table></div><p v-else class="empty-state">{{ t('noRecentFiles') }}</p>
+        <div v-if="dashboard.recent_files.length" class="table-wrap"><table><thead><tr><th>{{ t('name') }}</th><th>{{ t('tape') }}</th><th>{{ t('size') }}</th><th>{{ t('modified') }}</th></tr></thead><tbody><tr v-for="item in dashboard.recent_files.slice(0, 6)" :key="item.id"><td><strong>{{ item.name }}</strong><small class="table-subline">{{ item.path }}</small></td><td><RouterLink class="table-link" :to="`/tapes/${item.tape_id}`">{{ item.tape_name || item.tape_barcode || `${t('tape')} ${item.tape_id}` }}</RouterLink><small v-if="item.tape_name && item.tape_barcode" class="table-subline mono">{{ item.tape_barcode }}</small></td><td>{{ formatBytes(item.size_bytes) }}</td><td>{{ formatDate(item.modified_at) }}</td></tr></tbody></table></div><p v-else class="empty-state">{{ t('noRecentFiles') }}</p>
     </article>
   </section>
 </template>

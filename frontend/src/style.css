@@ -118,6 +118,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .tape-icon { display: inline-flex; align-items: center; justify-content: center; width: 34px; height: 22px; color: #10202a; background: #9ee493; border-radius: 4px; font-size: 9px; font-weight: 900; }
 .tape-card h3 { overflow: hidden; margin: 18px 0 7px; text-overflow: ellipsis; white-space: nowrap; }
 .tape-card p { margin: 0; }
+.tape-card-notes { display: -webkit-box; margin-top: 10px !important; overflow: hidden; color: #9cadb8; font-size: 11px; line-height: 1.5; -webkit-box-orient: vertical; -webkit-line-clamp: 2; }
 .tape-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; margin: 19px 0; }
 .tape-stats small, .tape-stats strong { display: block; }
 .tape-stats small { color: #718391; font-size: 10px; text-transform: uppercase; }
@@ -126,6 +127,11 @@ tbody tr:last-child td { border-bottom: 0; }
 .capacity-track { height: 4px; margin: 7px 0 13px; background: #2a3943; border-radius: 99px; }
 .capacity-track span { display: block; height: 100%; background: #9ee493; border-radius: inherit; }
 .browser-panel { min-height: 300px; }
+.tape-metadata-form { display: grid; gap: 15px; }
+.tape-metadata-form label { display: grid; gap: 7px; color: #afbdc7; font-size: 12px; }
+.tape-notes-input { min-height: 104px; padding: 10px 11px; line-height: 1.5; resize: vertical; }
+.tape-edit-actions { display: flex; gap: 9px; justify-content: flex-end; }
+.tape-notes-display { line-height: 1.6; white-space: pre-wrap; }
 .breadcrumbs { display: flex; gap: 7px; align-items: center; margin-top: 9px; color: #657683; font-size: 11px; }
 .breadcrumb { padding: 0; color: #9ee493; background: transparent; border: 0; font-size: 11px; }
 .breadcrumb:hover { text-decoration: underline; }

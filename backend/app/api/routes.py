@@ -35,6 +35,8 @@ def _tape_payload(tape: Tape, report: Optional[MediaReport] = None) -> dict:
         "barcode": tape.barcode,
         "volume_uuid": tape.volume_uuid,
         "label": tape.label,
+        "name": tape.name,
+        "notes": tape.notes,
         "generation": tape.generation,
         "capacity_bytes": tape.capacity_bytes,
         "used_bytes": tape.used_bytes,
@@ -57,11 +59,16 @@ def _tape_payload(tape: Tape, report: Optional[MediaReport] = None) -> dict:
     }
 
 
-def _file_payload(item: FileRecord, tape_barcode: Optional[str] = None) -> dict:
+def _file_payload(
+    item: FileRecord,
+    tape_barcode: Optional[str] = None,
+    tape_name: Optional[str] = None,
+) -> dict:
     return {
         "id": item.id,
         "tape_id": item.tape_id,
         "tape_barcode": tape_barcode,
+        "tape_name": tape_name,
         "snapshot_id": item.snapshot_id,
         "path": item.path,
         "parent_path": item.parent_path,
@@ -126,12 +133,14 @@ def dashboard(request: Request) -> dict:
     config = request.app.state.config
     session = request.app.state.session_factory()
     try:
-        tapes = session.scalars(select(Tape).order_by(Tape.barcode)).all()
+        tapes = session.scalars(
+            select(Tape).order_by(func.coalesce(Tape.name, Tape.barcode, Tape.volume_uuid), Tape.id)
+        ).all()
         recent = session.scalars(
             select(IngestEvent).order_by(IngestEvent.started_at.desc(), IngestEvent.id.desc()).limit(10)
         ).all()
         recent_files = session.execute(
-            select(FileRecord, Tape.barcode)
+            select(FileRecord, Tape.barcode, Tape.name)
             .join(Tape, Tape.id == FileRecord.tape_id)
             .where(FileRecord.is_directory.is_(False))
             .order_by(FileRecord.modified_at.desc(), FileRecord.id.desc())
@@ -158,7 +167,9 @@ def dashboard(request: Request) -> dict:
                 }
                 for event in recent
             ],
-            "recent_files": [_file_payload(item, barcode) for item, barcode in recent_files],
+            "recent_files": [
+                _file_payload(item, barcode, name) for item, barcode, name in recent_files
+            ],
         }
     finally:
         session.close()
@@ -177,11 +188,21 @@ def tapes(
         query = select(Tape)
         count_query = select(func.count()).select_from(Tape)
         if q:
-            condition = or_(Tape.barcode.ilike("%%%s%%" % q), Tape.volume_uuid.ilike("%%%s%%" % q))
+            pattern = "%%%s%%" % q
+            condition = or_(
+                Tape.name.ilike(pattern),
+                Tape.notes.ilike(pattern),
+                Tape.barcode.ilike(pattern),
+                Tape.volume_uuid.ilike(pattern),
+            )
             query = query.where(condition)
             count_query = count_query.where(condition)
         total = session.scalar(count_query) or 0
-        rows = session.scalars(query.order_by(Tape.barcode).offset(offset).limit(page_size)).all()
+        rows = session.scalars(
+            query.order_by(func.coalesce(Tape.name, Tape.barcode, Tape.volume_uuid), Tape.id)
+            .offset(offset)
+            .limit(page_size)
+        ).all()
         return {
             "items": [_tape_payload(item) for item in rows],
             "page": page,
@@ -248,6 +269,26 @@ def upload_schema(request: Request, file: UploadFile = File(...)) -> dict:
     return result.__dict__
 
 
+def _tape_detail_payload(session, tape: Tape) -> dict:
+    report = session.scalars(
+        select(MediaReport).where(MediaReport.tape_id == tape.id).order_by(MediaReport.parsed_at.desc())
+    ).first()
+    snapshot = session.get(TapeSnapshot, tape.active_snapshot_id) if tape.active_snapshot_id else None
+    payload = _tape_payload(tape, report)
+    payload["snapshot"] = {
+        "id": snapshot.id,
+        "source_file": snapshot.source_file,
+        "source_size": snapshot.source_size,
+        "source_mtime": snapshot.source_mtime,
+        "generation": snapshot.generation,
+        "update_time": snapshot.update_time,
+        "partition": snapshot.partition,
+        "start_block": snapshot.start_block,
+        "status": snapshot.status,
+    } if snapshot else None
+    return payload
+
+
 @router.get("/tapes/{tape_id}")
 def tape_detail(tape_id: int, request: Request) -> dict:
     session = request.app.state.session_factory()
@@ -255,22 +296,46 @@ def tape_detail(tape_id: int, request: Request) -> dict:
         tape = session.get(Tape, tape_id)
         if tape is None:
             raise HTTPException(status_code=404, detail="tape not found")
-        report = session.scalars(
-            select(MediaReport).where(MediaReport.tape_id == tape.id).order_by(MediaReport.parsed_at.desc())
-        ).first()
-        snapshot = session.get(TapeSnapshot, tape.active_snapshot_id) if tape.active_snapshot_id else None
-        payload = _tape_payload(tape, report)
-        payload["snapshot"] = {
-            "id": snapshot.id,
-            "source_file": snapshot.source_file,
-            "source_size": snapshot.source_size,
-            "source_mtime": snapshot.source_mtime,
-            "generation": snapshot.generation,
-            "update_time": snapshot.update_time,
-            "partition": snapshot.partition,
-            "start_block": snapshot.start_block,
-            "status": snapshot.status,
-        } if snapshot else None
+        return _tape_detail_payload(session, tape)
+    finally:
+        session.close()
+
+
+def _metadata_value(values: dict, key: str, maximum: int):
+    if key not in values:
+        return False, None
+    value = values[key]
+    if value is not None and not isinstance(value, str):
+        raise HTTPException(status_code=422, detail="%s must be a string or null" % key)
+    normalized = value.strip() if value is not None else None
+    if normalized and len(normalized) > maximum:
+        raise HTTPException(status_code=422, detail="%s is too long" % key)
+    return True, normalized or None
+
+
+
+
+@router.put("/tapes/{tape_id}")
+def update_tape(tape_id: int, request: Request, values: dict = Body(...)) -> dict:
+    """Update user-managed tape metadata without changing its indexed snapshot."""
+
+    unknown = set(values).difference({"name", "notes"})
+    if unknown:
+        raise HTTPException(status_code=422, detail="unsupported tape fields: %s" % ", ".join(sorted(unknown)))
+    has_name, name = _metadata_value(values, "name", 255)
+    has_notes, notes = _metadata_value(values, "notes", 10000)
+
+    session = request.app.state.session_factory()
+    try:
+        with session.begin():
+            tape = session.get(Tape, tape_id)
+            if tape is None:
+                raise HTTPException(status_code=404, detail="tape not found")
+            if has_name:
+                tape.name = name
+            if has_notes:
+                tape.notes = notes
+            payload = _tape_detail_payload(session, tape)
         return payload
     finally:
         session.close()
@@ -291,7 +356,7 @@ def _file_query(
     extension: Optional[str],
     path: Optional[str],
 ):
-    query = select(FileRecord, Tape.barcode).join(Tape, Tape.id == FileRecord.tape_id)
+    query = select(FileRecord, Tape.barcode, Tape.name).join(Tape, Tape.id == FileRecord.tape_id)
     count_query = select(func.count()).select_from(FileRecord)
     conditions = []
     if tape_id is not None:
@@ -328,7 +393,12 @@ def tape_files(
         rows = session.execute(
             query.order_by(FileRecord.is_directory.desc(), FileRecord.name, FileRecord.id).offset(offset).limit(page_size)
         ).all()
-        return {"items": [_file_payload(item, barcode) for item, barcode in rows], "page": page, "page_size": page_size, "total": total}
+        return {
+            "items": [_file_payload(item, barcode, name) for item, barcode, name in rows],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+        }
     finally:
         session.close()
 
@@ -405,7 +475,7 @@ def search_files(
         total = session.scalar(count_query) or 0
         rows = session.execute(query.offset(offset).limit(page_size)).all()
         return {
-            "items": [_file_payload(item, barcode) for item, barcode in rows],
+            "items": [_file_payload(item, barcode, name) for item, barcode, name in rows],
             "page": page,
             "page_size": page_size,
             "total": total,
@@ -419,13 +489,16 @@ def recent_files(request: Request, page_size: int = Query(50, ge=1, le=200)) -> 
     session = request.app.state.session_factory()
     try:
         rows = session.execute(
-            select(FileRecord, Tape.barcode)
+            select(FileRecord, Tape.barcode, Tape.name)
             .join(Tape, Tape.id == FileRecord.tape_id)
             .where(FileRecord.is_directory.is_(False))
             .order_by(FileRecord.modified_at.desc(), FileRecord.id.desc())
             .limit(page_size)
         ).all()
-        return {"items": [_file_payload(item, barcode) for item, barcode in rows], "total": len(rows)}
+        return {
+            "items": [_file_payload(item, barcode, name) for item, barcode, name in rows],
+            "total": len(rows),
+        }
     finally:
         session.close()
 

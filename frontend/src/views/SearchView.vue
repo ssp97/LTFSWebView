@@ -70,7 +70,7 @@ onMounted(async () => {
         </select>
         <select v-model="tapeId" class="input select-input" :aria-label="t('tape')">
          <option value="">{{ t('allTapes') }}</option>
-         <option v-for="tape in tapes" :key="tape.id" :value="String(tape.id)">{{ tape.barcode || `${t('tape')} ${tape.id}` }}</option>
+          <option v-for="tape in tapes" :key="tape.id" :value="String(tape.id)">{{ tape.name || tape.barcode || `${t('tape')} ${tape.id}` }}</option>
        </select>
        <button class="button button-primary" type="submit">{{ t('search') }}</button>
     </form>
@@ -85,7 +85,7 @@ onMounted(async () => {
             <tr v-for="item in results.items" :key="item.id">
                 <td><span :class="['file-kind', item.is_directory ? 'folder-kind' : '']">{{ item.is_directory ? t('dirShort') : t('fileShort') }}</span><strong><RouterLink v-if="item.is_directory" class="table-link" :to="{ path: `/tapes/${item.tape_id}`, query: { path: item.path } }">{{ item.name }}</RouterLink><template v-else>{{ item.name }}</template></strong></td>
               <td class="muted truncate">{{ item.path }}</td>
-               <td><RouterLink class="table-link" :to="`/tapes/${item.tape_id}`">{{ item.tape_barcode || `${t('tape')} ${item.tape_id}` }}</RouterLink></td>
+                <td><RouterLink class="table-link" :to="`/tapes/${item.tape_id}`">{{ item.tape_name || item.tape_barcode || `${t('tape')} ${item.tape_id}` }}</RouterLink><small v-if="item.tape_name && item.tape_barcode" class="table-subline mono">{{ item.tape_barcode }}</small></td>
               <td>{{ item.is_directory ? '--' : formatBytes(item.size_bytes) }}</td>
               <td>{{ formatDate(item.modified_at) }}</td>
             </tr>
