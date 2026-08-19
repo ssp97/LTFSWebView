@@ -1,0 +1,24 @@
+source:
+  path: 'C:\App\LTFSCopyGUI\schema'
+
+database:
+  path: data/ltfs.db
+
+service:
+  host: 0.0.0.0
+  port: 8080
+
+logging:
+  path: logs/app.log
+  level: INFO
+
+scan:
+  batch_size: 1000
+  stability_checks: 2
+  stability_delay_seconds: 1.0
+  startup_scan: false
+
+watch:
+  enabled: true
+  debounce_seconds: 2.0
+  periodic_scan_seconds: 300.0

@@ -1,0 +1,47 @@
+"""SQLAlchemy engine and initialization helpers."""
+
+from pathlib import Path
+from typing import Optional
+
+from sqlalchemy import create_engine, event, text
+from sqlalchemy.engine import Engine
+from sqlalchemy.orm import Session, sessionmaker
+
+from ..config import AppConfig
+from .models import Base
+
+
+def sqlite_url(path: Path) -> str:
+    return "sqlite:///" + str(path.resolve()).replace("\\", "/")
+
+
+def create_engine_for_config(config: AppConfig) -> Engine:
+    config.database_path.parent.mkdir(parents=True, exist_ok=True)
+    engine = create_engine(
+        sqlite_url(config.database_path),
+        connect_args={"check_same_thread": False},
+        future=True,
+    )
+
+    @event.listens_for(engine, "connect")
+    def _set_sqlite_pragmas(dbapi_connection, _connection_record) -> None:
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.close()
+
+    return engine
+
+
+def initialize_database(engine: Engine) -> None:
+    Base.metadata.create_all(engine)
+
+
+def database_is_usable(engine: Engine) -> bool:
+    with engine.connect() as connection:
+        return connection.execute(text("SELECT 1")).scalar() == 1
+
+
+def session_factory(engine: Engine) -> sessionmaker:
+    return sessionmaker(bind=engine, class_=Session, expire_on_commit=False)

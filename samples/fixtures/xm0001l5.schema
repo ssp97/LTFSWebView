@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<ltfsindex version="2.4.0">
+  <creator>LTFSCopyGUI fixture</creator>
+  <volumeuuid>fixture-volume-0001</volumeuuid>
+  <generationnumber>4</generationnumber>
+  <updatetime>2026-08-18T15:02:27.141105700Z</updatetime>
+  <location>
+    <partition>b</partition>
+    <startblock>755631</startblock>
+  </location>
+  <directory>
+    <name>XM0001L5</name>
+    <creationtime>2026-08-18T14:08:53.393387000Z</creationtime>
+    <contents>
+      <file>
+        <name>readme.txt</name>
+        <length>620937956</length>
+        <creationtime>2026-08-17T12:45:02.901786000Z</creationtime>
+        <changetime>2026-08-17T12:52:53.848210900Z</changetime>
+        <modifytime>2026-08-17T12:52:53.848210900Z</modifytime>
+        <accesstime>2026-08-17T13:43:29.187795700Z</accesstime>
+        <fileuid>2</fileuid>
+        <extendedattributes>
+          <xattr>
+            <key>ltfs.hash.sha1sum</key>
+            <value>ABCDEF0123456789ABCDEF0123456789ABCDEF01</value>
+          </xattr>
+        </extendedattributes>
+      </file>
+      <directory>
+        <name>资料 2026</name>
+        <contents>
+          <file>
+            <name>报告.final.ZIP</name>
+            <length>4294967297</length>
+            <modifytime>2026-08-19T01:02:03Z</modifytime>
+            <fileuid>3</fileuid>
+          </file>
+        </contents>
+      </directory>
+    </contents>
+  </directory>
+</ltfsindex>

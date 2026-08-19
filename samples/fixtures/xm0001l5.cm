@@ -1,0 +1,14 @@
++=========================== APPLICATION INFO ============================+
+| Barcode:                  XM0001L5                                      |
++============================= MEDIUM USAGE ==============================+
+| Load count:               768                                           |
+| Total write:              1.58 TiB                                      |
+| Total read:               1.71 TiB                                      |
++============================ MEDIUM IDENTITY ============================+
+| Format:                   LTO-5 (fixture)                               |
+| Serial number:            FIXTURE123                                    |
++============================= DATA ON TAPE ==============================+
+| Total partitions:         2                                             |
+| Partition 0 size:         4.83 MiB / 36.79 GiB    [  2 wraps]           |
+| Partition 1 size:         278.67 GiB / 1.37 TiB   [ 76 wraps]           |
+| Estimated capacity loss:  19.04 GiB                                     |

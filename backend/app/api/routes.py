@@ -1,0 +1,409 @@
+"""Read-only catalog API plus manual single-file import."""
+
+import logging
+from pathlib import Path
+from typing import Optional
+
+import psutil
+from fastapi import APIRouter, Body, HTTPException, Query, Request
+from sqlalchemy import func, or_, select
+
+from ..db.models import FileRecord, IngestEvent, MediaReport, Tape, TapeSnapshot
+from ..services.importer import import_schema
+from ..services.settings import load_runtime_config, save_runtime_settings, settings_payload
+from ..config import with_runtime_settings
+
+
+logger = logging.getLogger(__name__)
+router = APIRouter(prefix="/api")
+
+
+def _page_values(page: int, page_size: int):
+    page = max(page, 1)
+    page_size = min(max(page_size, 1), 200)
+    return page, page_size, (page - 1) * page_size
+
+
+def _tape_payload(tape: Tape, report: Optional[MediaReport] = None) -> dict:
+    return {
+        "id": tape.id,
+        "identity_key": tape.identity_key,
+        "barcode": tape.barcode,
+        "volume_uuid": tape.volume_uuid,
+        "label": tape.label,
+        "generation": tape.generation,
+        "capacity_bytes": tape.capacity_bytes,
+        "used_bytes": tape.used_bytes,
+        "free_bytes": tape.free_bytes,
+        "capacity_source": tape.capacity_source,
+        "lto_generation": tape.lto_generation,
+        "status": tape.status,
+        "file_count": tape.file_count,
+        "directory_count": tape.directory_count,
+        "active_snapshot_id": tape.active_snapshot_id,
+        "last_seen_at": tape.last_seen_at,
+        "last_indexed_at": tape.last_indexed_at,
+        "report": {
+            "source_file": report.source_file,
+            "format": report.format,
+            "serial_number": report.serial_number,
+            "capacity_loss_bytes": report.capacity_loss_bytes,
+            "load_count": report.load_count,
+        } if report else None,
+    }
+
+
+def _file_payload(item: FileRecord, tape_barcode: Optional[str] = None) -> dict:
+    return {
+        "id": item.id,
+        "tape_id": item.tape_id,
+        "tape_barcode": tape_barcode,
+        "snapshot_id": item.snapshot_id,
+        "path": item.path,
+        "parent_path": item.parent_path,
+        "name": item.name,
+        "extension": item.extension,
+        "size_bytes": item.size_bytes,
+        "created_at_source": item.created_at_source,
+        "modified_at": item.modified_at,
+        "accessed_at": item.accessed_at,
+        "checksum": item.checksum,
+        "file_uid": item.file_uid,
+        "is_directory": item.is_directory,
+    }
+
+
+def _process_state() -> str:
+    for process in psutil.process_iter(["name", "exe"]):
+        try:
+            name = (process.info.get("name") or "").lower()
+            executable = (process.info.get("exe") or "").lower()
+            if name == "ltfscopygui.exe" or executable.endswith("\\ltfscopygui.exe"):
+                return "running"
+        except (psutil.NoSuchProcess, psutil.AccessDenied):
+            continue
+    return "not_running"
+
+
+@router.get("/status")
+def status(request: Request) -> dict:
+    config = request.app.state.config
+    session = request.app.state.session_factory()
+    try:
+        tape_count = session.scalar(select(func.count()).select_from(Tape)) or 0
+        recorded_pending = session.scalar(
+            select(func.count()).select_from(IngestEvent).where(IngestEvent.status == "queued")
+        ) or 0
+        ingest_state = request.app.state.scan_manager.state()
+        pending_count = max(
+            recorded_pending,
+            ingest_state["discovered"] - ingest_state["processed"]
+            if ingest_state["status"] == "running"
+            else 0,
+        )
+        return {
+            "database": str(config.database_path),
+            "source_path": str(config.source_path),
+            "tape_count": tape_count,
+            "pending_queue_count": pending_count,
+            "ltfscopygui": _process_state(),
+            "watcher": {
+                "enabled": config.watch_enabled,
+                "source_path_exists": config.source_path.is_dir(),
+            },
+            "ingest": ingest_state,
+        }
+    finally:
+        session.close()
+
+
+@router.get("/dashboard")
+def dashboard(request: Request) -> dict:
+    config = request.app.state.config
+    session = request.app.state.session_factory()
+    try:
+        tapes = session.scalars(select(Tape).order_by(Tape.barcode)).all()
+        recent = session.scalars(
+            select(IngestEvent).order_by(IngestEvent.started_at.desc()).limit(10)
+        ).all()
+        recent_files = session.execute(
+            select(FileRecord, Tape.barcode)
+            .join(Tape, Tape.id == FileRecord.tape_id)
+            .where(FileRecord.is_directory.is_(False))
+            .order_by(FileRecord.modified_at.desc(), FileRecord.id.desc())
+            .limit(10)
+        ).all()
+        return {
+            "source_path": str(config.source_path),
+            "source_path_exists": config.source_path.is_dir(),
+            "ltfscopygui": _process_state(),
+            "tape_count": len(tapes),
+            "total_capacity_bytes": sum(item.capacity_bytes or 0 for item in tapes),
+            "total_used_bytes": sum(item.used_bytes or 0 for item in tapes),
+            "total_free_bytes": sum(item.free_bytes or 0 for item in tapes),
+            "file_count": sum(item.file_count or 0 for item in tapes),
+            "tapes": [_tape_payload(item) for item in tapes],
+            "recent_ingest": [
+                {
+                    "id": event.id,
+                    "source_file": event.source_file,
+                    "status": event.status,
+                    "event_type": event.event_type,
+                    "started_at": event.started_at,
+                    "error_message": event.error_message,
+                }
+                for event in recent
+            ],
+            "recent_files": [_file_payload(item, barcode) for item, barcode in recent_files],
+        }
+    finally:
+        session.close()
+
+
+@router.get("/tapes")
+def tapes(
+    request: Request,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    q: Optional[str] = None,
+) -> dict:
+    page, page_size, offset = _page_values(page, page_size)
+    session = request.app.state.session_factory()
+    try:
+        query = select(Tape)
+        count_query = select(func.count()).select_from(Tape)
+        if q:
+            condition = or_(Tape.barcode.ilike("%%%s%%" % q), Tape.volume_uuid.ilike("%%%s%%" % q))
+            query = query.where(condition)
+            count_query = count_query.where(condition)
+        total = session.scalar(count_query) or 0
+        rows = session.scalars(query.order_by(Tape.barcode).offset(offset).limit(page_size)).all()
+        return {
+            "items": [_tape_payload(item) for item in rows],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+        }
+    finally:
+        session.close()
+
+
+@router.get("/tapes/{tape_id}")
+def tape_detail(tape_id: int, request: Request) -> dict:
+    session = request.app.state.session_factory()
+    try:
+        tape = session.get(Tape, tape_id)
+        if tape is None:
+            raise HTTPException(status_code=404, detail="tape not found")
+        report = session.scalars(
+            select(MediaReport).where(MediaReport.tape_id == tape.id).order_by(MediaReport.parsed_at.desc())
+        ).first()
+        snapshot = session.get(TapeSnapshot, tape.active_snapshot_id) if tape.active_snapshot_id else None
+        payload = _tape_payload(tape, report)
+        payload["snapshot"] = {
+            "id": snapshot.id,
+            "source_file": snapshot.source_file,
+            "source_size": snapshot.source_size,
+            "source_mtime": snapshot.source_mtime,
+            "generation": snapshot.generation,
+            "update_time": snapshot.update_time,
+            "partition": snapshot.partition,
+            "start_block": snapshot.start_block,
+            "status": snapshot.status,
+        } if snapshot else None
+        return payload
+    finally:
+        session.close()
+
+
+def _file_query(
+    session,
+    tape_id: Optional[int],
+    q: Optional[str],
+    extension: Optional[str],
+    path: Optional[str],
+):
+    query = select(FileRecord, Tape.barcode).join(Tape, Tape.id == FileRecord.tape_id)
+    count_query = select(func.count()).select_from(FileRecord)
+    conditions = []
+    if tape_id is not None:
+        conditions.append(FileRecord.tape_id == tape_id)
+    if q:
+        pattern = "%%%s%%" % q
+        conditions.append(or_(FileRecord.name.ilike(pattern), FileRecord.path.ilike(pattern)))
+    if extension:
+        normalized = extension if extension.startswith(".") else "." + extension
+        conditions.append(FileRecord.extension == normalized.lower())
+    if path is not None:
+        conditions.append(FileRecord.parent_path == path.strip("/"))
+    if conditions:
+        query = query.where(*conditions)
+        count_query = count_query.where(*conditions)
+    return query, count_query
+
+
+@router.get("/tapes/{tape_id}/files")
+def tape_files(
+    tape_id: int,
+    request: Request,
+    path: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+) -> dict:
+    page, page_size, offset = _page_values(page, page_size)
+    session = request.app.state.session_factory()
+    try:
+        if session.get(Tape, tape_id) is None:
+            raise HTTPException(status_code=404, detail="tape not found")
+        query, count_query = _file_query(session, tape_id, None, None, path if path is not None else "")
+        total = session.scalar(count_query) or 0
+        rows = session.execute(
+            query.order_by(FileRecord.is_directory.desc(), FileRecord.name).offset(offset).limit(page_size)
+        ).all()
+        return {"items": [_file_payload(item, barcode) for item, barcode in rows], "page": page, "page_size": page_size, "total": total}
+    finally:
+        session.close()
+
+
+@router.get("/files/search")
+def search_files(
+    request: Request,
+    q: Optional[str] = None,
+    tape_id: Optional[int] = None,
+    extension: Optional[str] = None,
+    page: int = Query(1, ge=1),
+    page_size: int = Query(50, ge=1, le=200),
+    sort: str = Query("name"),
+    order: str = Query("asc"),
+) -> dict:
+    page, page_size, offset = _page_values(page, page_size)
+    session = request.app.state.session_factory()
+    try:
+        query, count_query = _file_query(session, tape_id, q, extension, None)
+        query = query.where(FileRecord.is_directory.is_(False))
+        count_query = count_query.where(FileRecord.is_directory.is_(False))
+        sort_column = {
+            "name": FileRecord.name,
+            "path": FileRecord.path,
+            "size": FileRecord.size_bytes,
+            "modified": FileRecord.modified_at,
+        }.get(sort, FileRecord.name)
+        query = query.order_by(sort_column.desc() if order.lower() == "desc" else sort_column.asc())
+        total = session.scalar(count_query) or 0
+        rows = session.execute(query.offset(offset).limit(page_size)).all()
+        return {
+            "items": [_file_payload(item, barcode) for item, barcode in rows],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+        }
+    finally:
+        session.close()
+
+
+@router.get("/files/recent")
+def recent_files(request: Request, page_size: int = Query(50, ge=1, le=200)) -> dict:
+    session = request.app.state.session_factory()
+    try:
+        rows = session.execute(
+            select(FileRecord, Tape.barcode)
+            .join(Tape, Tape.id == FileRecord.tape_id)
+            .where(FileRecord.is_directory.is_(False))
+            .order_by(FileRecord.modified_at.desc(), FileRecord.id.desc())
+            .limit(page_size)
+        ).all()
+        return {"items": [_file_payload(item, barcode) for item, barcode in rows], "total": len(rows)}
+    finally:
+        session.close()
+
+
+@router.get("/ingest")
+def ingest_events(request: Request, page: int = Query(1, ge=1), page_size: int = Query(50, ge=1, le=200)) -> dict:
+    page, page_size, offset = _page_values(page, page_size)
+    session = request.app.state.session_factory()
+    try:
+        total = session.scalar(select(func.count()).select_from(IngestEvent)) or 0
+        rows = session.scalars(
+            select(IngestEvent).order_by(IngestEvent.started_at.desc()).offset(offset).limit(page_size)
+        ).all()
+        return {
+            "items": [
+                {
+                    "id": item.id,
+                    "source_file": item.source_file,
+                    "event_type": item.event_type,
+                    "status": item.status,
+                    "started_at": item.started_at,
+                    "finished_at": item.finished_at,
+                    "items_added": item.items_added,
+                    "items_updated": item.items_updated,
+                    "items_deleted": item.items_deleted,
+                    "error_message": item.error_message,
+                    "duration_ms": item.duration_ms,
+                }
+                for item in rows
+            ],
+            "page": page,
+            "page_size": page_size,
+            "total": total,
+        }
+    finally:
+        session.close()
+
+
+@router.get("/ingest/state")
+def ingest_state(request: Request) -> dict:
+    return request.app.state.scan_manager.state()
+
+
+@router.get("/settings")
+def get_settings(request: Request) -> dict:
+    return settings_payload(request.app.state.config)
+
+
+@router.put("/settings")
+def put_settings(request: Request, values: dict = Body(...)) -> dict:
+    try:
+        new_config = with_runtime_settings(request.app.state.config, values)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=422, detail=str(exc))
+    if not new_config.source_path.is_dir():
+        raise HTTPException(status_code=422, detail="source_path must be an existing directory")
+
+    session = request.app.state.session_factory()
+    try:
+        with session.begin():
+            save_runtime_settings(session, values)
+    finally:
+        session.close()
+
+    request.app.state.config = new_config
+    request.app.state.scan_manager.update_config(new_config)
+    request.app.state.watcher.update_config(new_config)
+    return settings_payload(new_config)
+
+
+@router.post("/ingest/scan")
+def start_scan(request: Request, source_path: Optional[str] = None) -> dict:
+    try:
+        return request.app.state.scan_manager.start(Path(source_path) if source_path else None)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+
+
+@router.post("/ingest/import")
+def import_one(request: Request, source_file: str, cm_file: Optional[str] = None) -> dict:
+    source = Path(source_file)
+    if source.suffix.lower() != ".schema":
+        raise HTTPException(status_code=400, detail="source_file must be a .schema file")
+    if not source.is_file():
+        raise HTTPException(status_code=404, detail="schema file not found")
+    result = import_schema(
+        request.app.state.engine,
+        source,
+        config=request.app.state.config,
+        cm_path=Path(cm_file) if cm_file else None,
+    )
+    if result.status == "failed":
+        raise HTTPException(status_code=422, detail=result.error_message)
+    return result.__dict__

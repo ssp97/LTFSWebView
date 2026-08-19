@@ -1,0 +1,111 @@
+from pathlib import Path
+
+from sqlalchemy import select
+
+from backend.app.config import AppConfig
+from backend.app.db.models import FileRecord, IngestEvent, Tape
+from backend.app.db.session import create_engine_for_config, initialize_database, session_factory
+from backend.app.services.importer import import_schema
+from backend.app.services.scanner import ScanManager
+
+
+ROOT = Path(__file__).resolve().parents[2]
+SCHEMA = ROOT / "samples" / "fixtures" / "xm0001l5.schema"
+CM = ROOT / "samples" / "fixtures" / "xm0001l5.cm"
+
+
+def _database(tmp_path: Path):
+    config = AppConfig(
+        project_root=tmp_path,
+        source_path=tmp_path,
+        database_path=tmp_path / "ltfs.db",
+        host="127.0.0.1",
+        port=8080,
+        log_path=tmp_path / "app.log",
+        log_level="INFO",
+        batch_size=1,
+        stability_checks=1,
+        stability_delay_seconds=0,
+        startup_scan=False,
+    )
+    engine = create_engine_for_config(config)
+    initialize_database(engine)
+    return config, engine
+
+
+def test_import_replaces_snapshot_and_duplicate_is_ignored(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    first = import_schema(engine, SCHEMA, config, CM)
+    duplicate = import_schema(engine, SCHEMA, config, CM)
+
+    assert first.status == "success"
+    assert first.file_count == 2
+    assert first.directory_count == 1
+    assert duplicate.status == "duplicate"
+
+    session = session_factory(engine)()
+    try:
+        tape = session.scalar(select(Tape))
+        rows = session.scalars(select(FileRecord).where(FileRecord.tape_id == tape.id)).all()
+        assert tape.barcode == "XM0001L5"
+        assert tape.capacity_source == "media_report"
+        assert {row.path for row in rows} == {"readme.txt", "资料 2026", "资料 2026/报告.final.ZIP"}
+        assert session.scalar(select(IngestEvent.status).order_by(IngestEvent.id.desc())) == "duplicate"
+    finally:
+        session.close()
+
+
+def test_stale_snapshot_does_not_replace_active_data(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    assert import_schema(engine, SCHEMA, config, CM).status == "success"
+
+    stale = tmp_path / "stale.schema"
+    stale.write_text(SCHEMA.read_text(encoding="utf-8").replace("<generationnumber>4</generationnumber>", "<generationnumber>3</generationnumber>"), encoding="utf-8")
+    result = import_schema(engine, stale, config)
+
+    assert result.status == "stale"
+    session = session_factory(engine)()
+    try:
+        tape = session.scalar(select(Tape))
+        assert tape.generation == 4
+        assert session.scalar(select(FileRecord.path).where(FileRecord.tape_id == tape.id)) == "readme.txt"
+    finally:
+        session.close()
+
+
+def test_failed_parse_keeps_previous_snapshot(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    assert import_schema(engine, SCHEMA, config, CM).status == "success"
+    broken = tmp_path / "broken.schema"
+    broken.write_text("<ltfsindex version=\"2.4.0\"><directory>", encoding="utf-8")
+
+    result = import_schema(engine, broken, config)
+
+    assert result.status == "failed"
+    session = session_factory(engine)()
+    try:
+        assert session.scalar(select(Tape.file_count)) == 2
+        assert session.scalar(select(FileRecord.path).where(FileRecord.name == "readme.txt")) == "readme.txt"
+        assert session.scalar(select(IngestEvent.status).order_by(IngestEvent.id.desc())) == "failed"
+    finally:
+        session.close()
+
+
+def test_scanner_discovers_schema_files_and_imports_serially(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    (source_root / "nested").mkdir()
+    (source_root / "nested" / "fixture.schema").write_bytes(SCHEMA.read_bytes())
+    (source_root / "nested" / "fixture.cm").write_bytes(CM.read_bytes())
+
+    manager = ScanManager(engine, config)
+    try:
+        state = manager.run_once(source_root)
+    finally:
+        manager.shutdown()
+
+    assert state["status"] == "completed"
+    assert state["discovered"] == 1
+    assert state["succeeded"] == 1
+    assert state["failed"] == 0
