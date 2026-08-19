@@ -1,5 +1,8 @@
 """Database operations for removing catalog entries."""
 
+import logging
+import sqlite3
+from pathlib import Path
 from typing import Optional
 
 from sqlalchemy import delete, select, update
@@ -7,6 +10,8 @@ from sqlalchemy.engine import Engine
 
 from ..db.models import FileRecord, MediaReport, SchemaSource, Tape, TapeSnapshot
 from ..db.session import session_factory
+
+logger = logging.getLogger(__name__)
 
 
 def delete_tape(engine: Engine, tape_id: int) -> Optional[dict]:
@@ -54,7 +59,7 @@ def delete_tape(engine: Engine, tape_id: int) -> Optional[dict]:
                         delete(SchemaSource).where(SchemaSource.source_file == source_file)
                     ).rowcount or 0
 
-            return {
+            result = {
                 "status": "deleted",
                 "tape_id": tape_id,
                 "files_deleted": files_deleted,
@@ -62,5 +67,20 @@ def delete_tape(engine: Engine, tape_id: int) -> Optional[dict]:
                 "snapshots_deleted": snapshots_deleted,
                 "sources_deleted": sources_deleted,
             }
+        # Best-effort search index cleanup – do not fail the delete if FTS is missing.
+        try:
+            from .search_index import delete_tape_search_index
+
+            database_path = engine.url.database
+            if database_path:
+                connection = sqlite3.connect(str(Path(database_path)))
+                try:
+                    connection.execute("PRAGMA busy_timeout=30000")
+                    delete_tape_search_index(connection, tape_id)
+                finally:
+                    connection.close()
+        except Exception as exc:  # pragma: no cover
+            logger.warning("search index cleanup failed for tape %s: %s", tape_id, exc)
+        return result
     finally:
         session.close()

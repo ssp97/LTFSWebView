@@ -2,7 +2,7 @@
 
 from datetime import datetime
 
-from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint
+from sqlalchemy import Boolean, Column, DateTime, ForeignKey, Index, Integer, String, Text, UniqueConstraint, text
 from sqlalchemy.orm import declarative_base
 
 
@@ -59,6 +59,7 @@ class TapeSnapshot(Base):
 
     __table_args__ = (
         Index("ix_tape_snapshots_order", "tape_id", "generation", "update_time", "source_mtime"),
+        Index("ix_tape_snapshots_source_file", "source_file"),
     )
 
 
@@ -85,11 +86,18 @@ class FileRecord(Base):
     __table_args__ = (
         UniqueConstraint("tape_id", "path", name="uq_files_tape_path"),
         Index("ix_files_tape_parent", "tape_id", "parent_path"),
+        Index("ix_files_tape_browse", "tape_id", "parent_path", "is_directory", "name", "id"),
         Index("ix_files_tape_name", "tape_id", "name"),
         Index("ix_files_tape_path", "tape_id", "path"),
         Index("ix_files_tape_extension", "tape_id", "extension"),
         Index("ix_files_tape_modified", "tape_id", "modified_at"),
         Index("ix_files_tape_size", "tape_id", "size_bytes"),
+        Index(
+            "ix_files_recent_file",
+            "modified_at",
+            "id",
+            sqlite_where=text("is_directory = 0"),
+        ),
     )
 
 
@@ -126,6 +134,10 @@ class MediaReport(Base):
     partition_details_json = Column(Text, nullable=True)
     parsed_at = Column(DateTime, nullable=False, default=utc_now)
 
+    __table_args__ = (
+        Index("ix_media_reports_latest", "tape_id", "parsed_at", "id"),
+    )
+
 
 class IngestEvent(Base):
     __tablename__ = "ingest_events"
@@ -141,6 +153,10 @@ class IngestEvent(Base):
     items_deleted = Column(Integer, nullable=False, default=0)
     error_message = Column(Text, nullable=True)
     duration_ms = Column(Integer, nullable=True)
+
+    __table_args__ = (
+        Index("ix_ingest_events_recent", "started_at", "id"),
+    )
 
 
 class AppSetting(Base):

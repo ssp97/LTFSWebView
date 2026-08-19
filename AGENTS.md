@@ -20,7 +20,21 @@ python -m pytest backend/tests -q
 git diff --check
 ```
 
-The backend test suite currently passes with 19 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, tape deletion, and clearing source schema files.
+The backend test suite currently passes with 19 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, tape deletion, clearing source schema files, and FTS fallback to LIKE when the derived index is absent.
+
+Backend startup (`backend/app/main.py:34`) calls `initialize_database` which incrementally creates the B-Tree indexes `ix_files_tape_browse`, `ix_files_recent_file`, `ix_ingest_events_recent`, `ix_media_reports_latest`, `ix_tape_snapshots_source_file` (`backend/app/db/models.py:60`, `backend/app/db/session.py:38`). Production migration verified on `data/ltfs.db` (1,622,602 files):
+
+```text
+# B-Tree indexes (one-time, online)
+python -c "from pathlib import Path; from backend.app.config import AppConfig; from backend.app.db.session import create_engine_for_config, initialize_database; c=AppConfig.load(); e=create_engine_for_config(c); initialize_database(e)"
+# -> 26.6s, 1565.2 -> 1841.0 MB, recent 0.0018s / browse 0.0002s / events 0.0001s
+
+# FTS derived index (one-time full rebuild, then per-tape incremental on import)
+python -c "import pathlib, sqlite3; from backend.app.services.search_index import rebuild_search_index; db=pathlib.Path('data/ltfs.db'); con=sqlite3.connect(str(db)); con.execute('PRAGMA busy_timeout=30000'); rebuild_search_index(con)"
+# -> 194.34s, 1841.0 -> 2048.4 MB, file_search 1622602 / file_search_short 533056, LIKE 3.2s -> FTS 0.0013s
+```
+
+Per-tape incremental rebuild is done automatically by `backend/app/services/importer.py:274` (`_rebuild_tape_search_index_best_effort`) and `backend/app/services/catalog.py:12` on delete; no manual command needed for normal imports.
 
 From `C:\App\LTFSWebView\frontend`, after Node.js LTS is installed with `scoop install nodejs-lts`:
 

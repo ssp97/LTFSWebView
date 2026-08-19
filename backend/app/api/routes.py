@@ -9,7 +9,7 @@ from typing import Optional
 
 import psutil
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
-from sqlalchemy import func, or_, select
+from sqlalchemy import func, or_, select, text
 
 from ..db.models import FileRecord, IngestEvent, MediaReport, Tape, TapeSnapshot
 from ..services.catalog import delete_tape
@@ -128,7 +128,7 @@ def dashboard(request: Request) -> dict:
     try:
         tapes = session.scalars(select(Tape).order_by(Tape.barcode)).all()
         recent = session.scalars(
-            select(IngestEvent).order_by(IngestEvent.started_at.desc()).limit(10)
+            select(IngestEvent).order_by(IngestEvent.started_at.desc(), IngestEvent.id.desc()).limit(10)
         ).all()
         recent_files = session.execute(
             select(FileRecord, Tape.barcode)
@@ -326,7 +326,7 @@ def tape_files(
         query, count_query = _file_query(session, tape_id, None, None, path if path is not None else "")
         total = session.scalar(count_query) or 0
         rows = session.execute(
-            query.order_by(FileRecord.is_directory.desc(), FileRecord.name).offset(offset).limit(page_size)
+            query.order_by(FileRecord.is_directory.desc(), FileRecord.name, FileRecord.id).offset(offset).limit(page_size)
         ).all()
         return {"items": [_file_payload(item, barcode) for item, barcode in rows], "page": page, "page_size": page_size, "total": total}
     finally:
@@ -348,13 +348,44 @@ def search_files(
     page, page_size, offset = _page_values(page, page_size)
     session = request.app.state.session_factory()
     try:
+        # Build base query without the free-text term; it will be applied via
+        # FTS when available, otherwise via LIKE.
         query, count_query = _file_query(
             session,
             tape_id,
-            q,
+            None,
             None if entry_type == "directory" else extension,
             None,
         )
+        if q:
+            fts_applied = False
+            try:
+                from ..services.search_index import search_match
+
+                table, match = search_match(q)
+                # Check that the derived index exists – it is rebuildable and
+                # may not have been created yet.
+                exists = session.execute(
+                    text("SELECT name FROM sqlite_master WHERE type='table' AND name=:name"),
+                    {"name": table},
+                ).scalar_one_or_none()
+                if exists and match:
+                    fts_where = text(
+                        f"files.id IN (SELECT rowid FROM {table} WHERE {table} MATCH :fts_match)"
+                    ).bindparams(fts_match=match)
+                    query = query.where(fts_where)
+                    count_query = count_query.where(fts_where)
+                    fts_applied = True
+            except ValueError:
+                fts_applied = False
+            except Exception:
+                # Any FTS error must not break search – fall back to LIKE.
+                fts_applied = False
+            if not fts_applied:
+                pattern = "%%%s%%" % q
+                condition = or_(FileRecord.name.ilike(pattern), FileRecord.path.ilike(pattern))
+                query = query.where(condition)
+                count_query = count_query.where(condition)
         if entry_type == "file":
             query = query.where(FileRecord.is_directory.is_(False))
             count_query = count_query.where(FileRecord.is_directory.is_(False))
@@ -367,7 +398,10 @@ def search_files(
             "size": FileRecord.size_bytes,
             "modified": FileRecord.modified_at,
         }.get(sort, FileRecord.name)
-        query = query.order_by(sort_column.desc() if order.lower() == "desc" else sort_column.asc())
+        query = query.order_by(
+            sort_column.desc() if order.lower() == "desc" else sort_column.asc(),
+            FileRecord.id.desc() if order.lower() == "desc" else FileRecord.id.asc(),
+        )
         total = session.scalar(count_query) or 0
         rows = session.execute(query.offset(offset).limit(page_size)).all()
         return {
@@ -403,7 +437,7 @@ def ingest_events(request: Request, page: int = Query(1, ge=1), page_size: int =
     try:
         total = session.scalar(select(func.count()).select_from(IngestEvent)) or 0
         rows = session.scalars(
-            select(IngestEvent).order_by(IngestEvent.started_at.desc()).offset(offset).limit(page_size)
+            select(IngestEvent).order_by(IngestEvent.started_at.desc(), IngestEvent.id.desc()).offset(offset).limit(page_size)
         ).all()
         return {
             "items": [

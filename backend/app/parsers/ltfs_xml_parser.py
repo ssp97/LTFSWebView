@@ -9,6 +9,11 @@ from typing import Callable, Dict, List, Optional, Sequence, Tuple
 
 from .models import ParsedFile, ParsedTape
 
+try:
+    from lxml import etree as _LXML_ET
+except ImportError:  # pragma: no cover - minimal environments use ElementTree
+    _LXML_ET = None
+
 
 SUPPORTED_VERSIONS = {"2.4.0"}
 BatchCallback = Callable[[Sequence[ParsedFile]], None]
@@ -35,6 +40,13 @@ def _scalar_text(element: ET.Element, field: str, required: bool = False) -> Opt
     if required and not value:
         raise SchemaParseError("missing required field: %s" % field)
     return value or None
+
+
+def _child(element: ET.Element, name: str):
+    for child in element:
+        if _local_name(child.tag) == name:
+            return child
+    return None
 
 
 def _name_text(element: ET.Element, field: str) -> str:
@@ -65,7 +77,11 @@ def _parse_time(value: Optional[str], field: str) -> Optional[datetime]:
     if normalized.endswith("Z"):
         normalized = normalized[:-1] + "+00:00"
     # datetime supports microseconds while LTFS may write nanosecond precision.
-    normalized = re.sub(r"(\.\d{6})\d+(?=(?:[+-]\d{2}:\d{2})$)", r"\1", normalized)
+    fraction = normalized.find(".")
+    if fraction >= 0:
+        zone_start = max(normalized.find("+", fraction), normalized.find("-", fraction))
+        if zone_start > fraction and zone_start - fraction - 1 > 6:
+            normalized = normalized[: fraction + 7] + normalized[zone_start:]
     try:
         return datetime.fromisoformat(normalized)
     except ValueError as exc:
@@ -84,13 +100,16 @@ def _file_extension(name: str) -> Optional[str]:
 
 
 def _find_checksum(element: ET.Element) -> Optional[str]:
-    attributes = element.find("extendedattributes")
+    attributes = _child(element, "extendedattributes")
     if attributes is None:
         return None
-    for xattr in attributes.findall("xattr"):
-        key = _scalar_text(xattr.find("key"), "extendedattributes.xattr.key") if xattr.find("key") is not None else None
+    for xattr in attributes:
+        if _local_name(xattr.tag) != "xattr":
+            continue
+        key_element = _child(xattr, "key")
+        key = _scalar_text(key_element, "extendedattributes.xattr.key") if key_element is not None else None
         if key == "ltfs.hash.sha1sum":
-            value_element = xattr.find("value")
+            value_element = _child(xattr, "value")
             return _scalar_text(value_element, "extendedattributes.xattr.value") if value_element is not None else None
     return None
 
@@ -100,7 +119,7 @@ def _parsed_entry(element: ET.Element, contexts: List[_DirectoryContext], is_dir
         raise SchemaParseError("directory context is incomplete")
     names = [context.name for context in contexts]
     relative_directories = names[1:-1] if is_directory else names[1:]
-    name_element = element.find("name")
+    name_element = _child(element, "name")
     name = _name_text(name_element, "directory.name" if is_directory else "file.name") if name_element is not None else ""
     if not name:
         raise SchemaParseError("missing required field: %s" % ("directory.name" if is_directory else "file.name"))
@@ -111,13 +130,13 @@ def _parsed_entry(element: ET.Element, contexts: List[_DirectoryContext], is_dir
         name=name,
         parent_path=parent_path,
         extension=None if is_directory else _file_extension(name),
-        size_bytes=None if is_directory else _parse_int(_scalar_text(element.find("length"), "file.length") if element.find("length") is not None else None, "file.length", required=True),
-        created_at=_parse_time(_scalar_text(element.find("creationtime"), "creationtime") if element.find("creationtime") is not None else None, "creationtime"),
-        modified_at=_parse_time(_scalar_text(element.find("modifytime"), "modifytime") if element.find("modifytime") is not None else None, "modifytime"),
-        accessed_at=_parse_time(_scalar_text(element.find("accesstime"), "accesstime") if element.find("accesstime") is not None else None, "accesstime"),
+        size_bytes=None if is_directory else _parse_int(_scalar_text(_child(element, "length"), "file.length") if _child(element, "length") is not None else None, "file.length", required=True),
+        created_at=_parse_time(_scalar_text(_child(element, "creationtime"), "creationtime") if _child(element, "creationtime") is not None else None, "creationtime"),
+        modified_at=_parse_time(_scalar_text(_child(element, "modifytime"), "modifytime") if _child(element, "modifytime") is not None else None, "modifytime"),
+        accessed_at=_parse_time(_scalar_text(_child(element, "accesstime"), "accesstime") if _child(element, "accesstime") is not None else None, "accesstime"),
         checksum=None if is_directory else _find_checksum(element),
         is_directory=is_directory,
-        file_uid=_parse_int(_scalar_text(element.find("fileuid"), "fileuid") if element.find("fileuid") is not None else None, "fileuid"),
+        file_uid=_parse_int(_scalar_text(_child(element, "fileuid"), "fileuid") if _child(element, "fileuid") is not None else None, "fileuid"),
     )
 
 
@@ -125,6 +144,7 @@ def parse_schema(
     path: Path,
     on_batch: Optional[BatchCallback] = None,
     batch_size: int = 1000,
+    parse_times: bool = True,
 ) -> ParsedTape:
     """Parse an LTFS index while emitting records in bounded batches.
 
@@ -132,6 +152,16 @@ def parse_schema(
     after the callback returns. Without a callback this function collects the
     records only as a small convenience for callers handling test-sized files.
     """
+
+    if _LXML_ET is not None:
+        from .ltfs_lxml_parser import parse_schema_lxml
+
+        return parse_schema_lxml(
+            path,
+            on_batch=on_batch,
+            batch_size=batch_size,
+            parse_times=parse_times,
+        )
 
     source = Path(path)
     if source.suffix.lower() != ".schema":

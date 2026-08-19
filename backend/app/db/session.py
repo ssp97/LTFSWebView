@@ -29,6 +29,7 @@ def create_engine_for_config(config: AppConfig) -> Engine:
         cursor.execute("PRAGMA foreign_keys=ON")
         cursor.execute("PRAGMA journal_mode=WAL")
         cursor.execute("PRAGMA synchronous=NORMAL")
+        cursor.execute("PRAGMA busy_timeout=30000")
         cursor.close()
 
     return engine
@@ -36,6 +37,11 @@ def create_engine_for_config(config: AppConfig) -> Engine:
 
 def initialize_database(engine: Engine) -> None:
     Base.metadata.create_all(engine)
+    # create_all does not add indexes to tables that already exist.
+    with engine.begin() as connection:
+        for table in Base.metadata.tables.values():
+            for index in table.indexes:
+                index.create(connection, checkfirst=True)
 
 
 def database_is_usable(engine: Engine) -> bool:

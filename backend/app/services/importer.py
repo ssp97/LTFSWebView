@@ -10,7 +10,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Optional
 
-from sqlalchemy import delete, insert, select
+from sqlalchemy import delete, select
 from sqlalchemy.engine import Engine
 from sqlalchemy.orm import Session
 
@@ -173,6 +173,11 @@ def _create_staging_database(database_directory: Path):
 
 
 def _stage_batch(connection: sqlite3.Connection, batch) -> None:
+    def serialized_time(value) -> Optional[str]:
+        if value is None:
+            return None
+        return value if isinstance(value, str) else value.isoformat()
+
     connection.executemany(
         """
         INSERT INTO staged_files (
@@ -188,9 +193,9 @@ def _stage_batch(connection: sqlite3.Connection, batch) -> None:
                 item.name,
                 item.extension,
                 item.size_bytes,
-                item.created_at.isoformat() if item.created_at else None,
-                item.modified_at.isoformat() if item.modified_at else None,
-                item.accessed_at.isoformat() if item.accessed_at else None,
+                serialized_time(item.created_at),
+                serialized_time(item.modified_at),
+                serialized_time(item.accessed_at),
                 item.checksum,
                 1 if item.is_directory else 0,
                 item.file_uid,
@@ -198,7 +203,6 @@ def _stage_batch(connection: sqlite3.Connection, batch) -> None:
             for item in batch
         ],
     )
-    connection.commit()
 
 
 def _parse_datetime(value: Optional[str]) -> Optional[datetime]:
@@ -234,44 +238,57 @@ def _media_report_values(report: ParsedMediaReport):
     }
 
 
-def _insert_staged_files(session: Session, stage: sqlite3.Connection, tape_id: int, snapshot_id: int, batch_size: int) -> int:
-    last_id = 0
-    inserted = 0
-    while True:
-        rows = stage.execute(
-            """
-            SELECT id, path, parent_path, name, extension, size_bytes,
-                   created_at_source, modified_at, accessed_at, checksum,
-                   is_directory, file_uid
-            FROM staged_files WHERE id > ? ORDER BY id LIMIT ?
-            """,
-            (last_id, batch_size),
-        ).fetchall()
-        if not rows:
-            return inserted
-        payload = [
-            {
-                "tape_id": tape_id,
-                "snapshot_id": snapshot_id,
-                "path": row[1],
-                "parent_path": row[2],
-                "name": row[3],
-                "extension": row[4],
-                "size_bytes": row[5],
-                "created_at_source": _parse_datetime(row[6]),
-                "modified_at": _parse_datetime(row[7]),
-                "accessed_at": _parse_datetime(row[8]),
-                "checksum": row[9],
-                "is_directory": bool(row[10]),
-                "file_uid": row[11],
-                "created_at": _now(),
-                "updated_at": _now(),
-            }
-            for row in rows
-        ]
-        session.execute(insert(FileRecord), payload)
-        inserted += len(rows)
-        last_id = rows[-1][0]
+def _insert_staged_files(
+    session: Session,
+    staging_path: Path,
+    tape_id: int,
+    snapshot_id: int,
+) -> int:
+    """Copy staged rows inside SQLite instead of materializing them in Python."""
+
+    connection = session.connection()
+    connection.exec_driver_sql("ATTACH DATABASE ? AS ltfs_stage", (str(staging_path),))
+    insert_result = connection.exec_driver_sql(
+        """
+        INSERT INTO files (
+            tape_id, snapshot_id, path, parent_path, name, extension,
+            size_bytes, created_at_source, modified_at, accessed_at,
+            checksum, file_uid, is_directory, created_at, updated_at
+        )
+        SELECT ?, ?, path, parent_path, name, extension,
+               size_bytes, created_at_source, modified_at, accessed_at,
+               checksum, file_uid, is_directory,
+               CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
+        FROM ltfs_stage.staged_files
+        """,
+        (tape_id, snapshot_id),
+    )
+    insert_result.close()
+    count_result = connection.exec_driver_sql("SELECT changes()")
+    try:
+        return int(count_result.scalar_one())
+    finally:
+        count_result.close()
+
+
+def _rebuild_tape_search_index_best_effort(engine: Engine, tape_id: int, config: Optional[AppConfig]) -> None:
+    """Rebuild the derived FTS segment for one tape without failing the import."""
+
+    try:
+        from .search_index import rebuild_tape_search_index
+
+        database_path = Path(config.database_path) if config is not None else Path("data/ltfs.db")
+        # Use a direct sqlite3 connection to avoid SQLAlchemy transaction overhead.
+        import sqlite3
+
+        connection = sqlite3.connect(str(database_path))
+        try:
+            connection.execute("PRAGMA busy_timeout=30000")
+            rebuild_tape_search_index(connection, tape_id)
+        finally:
+            connection.close()
+    except Exception as exc:  # pragma: no cover - best effort, must not fail import
+        logger.warning("search index rebuild failed for tape %s: %s", tape_id, exc)
 
 
 def import_schema(
@@ -315,26 +332,33 @@ def import_schema(
         staging_path, staging = _create_staging_database(
             (config.database_path.parent if config else Path("data"))
         )
-        parsed = parse_schema(
-            source,
-            on_batch=lambda batch: _stage_batch(staging, batch),
-            batch_size=configured_batch_size,
-        )
-        if parsed.file_count == 0 and parsed.directory_count == 0:
-            staged_count = staging.execute("SELECT COUNT(*) FROM staged_files").fetchone()[0]
-            if staged_count != 0:
-                raise SchemaParseError("staging count mismatch for empty snapshot")
-        staged_files, staged_directories = staging.execute(
-            "SELECT SUM(CASE WHEN is_directory = 0 THEN 1 ELSE 0 END), "
-            "SUM(CASE WHEN is_directory = 1 THEN 1 ELSE 0 END) FROM staged_files"
-        ).fetchone()
-        staged_files = staged_files or 0
-        staged_directories = staged_directories or 0
-        if staged_files != parsed.file_count or staged_directories != parsed.directory_count:
-            raise SchemaParseError(
-                "staging count mismatch: parsed %d/%d, staged %d/%d"
-                % (parsed.file_count, parsed.directory_count, staged_files, staged_directories)
+        staging.execute("BEGIN")
+        try:
+            parsed = parse_schema(
+                source,
+                on_batch=lambda batch: _stage_batch(staging, batch),
+                batch_size=configured_batch_size,
+                parse_times=False,
             )
+            if parsed.file_count == 0 and parsed.directory_count == 0:
+                staged_count = staging.execute("SELECT COUNT(*) FROM staged_files").fetchone()[0]
+                if staged_count != 0:
+                    raise SchemaParseError("staging count mismatch for empty snapshot")
+            staged_files, staged_directories = staging.execute(
+                "SELECT SUM(CASE WHEN is_directory = 0 THEN 1 ELSE 0 END), "
+                "SUM(CASE WHEN is_directory = 1 THEN 1 ELSE 0 END) FROM staged_files"
+            ).fetchone()
+            staged_files = staged_files or 0
+            staged_directories = staged_directories or 0
+            if staged_files != parsed.file_count or staged_directories != parsed.directory_count:
+                raise SchemaParseError(
+                    "staging count mismatch: parsed %d/%d, staged %d/%d"
+                    % (parsed.file_count, parsed.directory_count, staged_files, staged_directories)
+                )
+            staging.commit()
+        except Exception:
+            staging.rollback()
+            raise
         final_stat_result = source.stat()
         if (
             final_stat_result.st_size != stat_result.st_size
@@ -348,6 +372,9 @@ def import_schema(
             report = parse_cm(matching_cm)
 
         session = session_factory(engine)()
+        stage_attached = False
+        success_tape_id: Optional[int] = None
+        success_result: Optional[ImportResult] = None
         try:
             with session.begin():
                 identity = _identity_key(parsed.barcode, parsed.volume_uuid)
@@ -395,8 +422,9 @@ def import_schema(
 
                 previous_file_count = tape.file_count or 0
                 session.execute(delete(FileRecord).where(FileRecord.tape_id == tape.id))
+                stage_attached = True
                 inserted = _insert_staged_files(
-                    session, staging, tape.id, snapshot.id, configured_batch_size
+                    session, staging_path, tape.id, snapshot.id
                 )
                 if inserted != staged_files + staged_directories:
                     raise RuntimeError("staged file insertion count mismatch")
@@ -454,7 +482,7 @@ def import_schema(
                     items_updated=previous_file_count,
                     items_deleted=previous_file_count,
                 )
-                result = ImportResult(
+                success_result = ImportResult(
                     "success",
                     str(source.resolve()),
                     tape_id=tape.id,
@@ -462,8 +490,19 @@ def import_schema(
                     file_count=parsed.file_count,
                     directory_count=parsed.directory_count,
                 )
-            return result
+                success_tape_id = tape.id
+            # Commit has succeeded; rebuild the derived search segment best-effort.
+            if success_tape_id is not None and success_result is not None:
+                _rebuild_tape_search_index_best_effort(engine, success_tape_id, config)
+                return success_result
+            # Fallback (should not happen) – still return whatever we have.
+            return success_result  # type: ignore[return-value]
         finally:
+            if stage_attached:
+                try:
+                    session.connection().exec_driver_sql("DETACH DATABASE ltfs_stage")
+                except Exception:
+                    pass
             session.close()
     except Exception as exc:
         return _record_failure(engine, source, started, str(exc), stat_result)

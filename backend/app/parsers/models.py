@@ -3,7 +3,7 @@
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import Iterator, Optional
+from typing import Iterator, Optional, Union
 
 
 @dataclass(frozen=True)
@@ -13,9 +13,9 @@ class ParsedFile:
     parent_path: str
     extension: Optional[str]
     size_bytes: Optional[int]
-    created_at: Optional[datetime]
-    modified_at: Optional[datetime]
-    accessed_at: Optional[datetime]
+    created_at: Optional[Union[datetime, str]]
+    modified_at: Optional[Union[datetime, str]]
+    accessed_at: Optional[Union[datetime, str]]
     checksum: Optional[str]
     is_directory: bool
     file_uid: Optional[int]

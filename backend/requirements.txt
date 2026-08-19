@@ -8,3 +8,4 @@ psutil>=5.9,<7
 pytest>=7,<9
 httpx>=0.24,<1
 python-multipart>=0.0.6,<1
+lxml>=6.0,<7
