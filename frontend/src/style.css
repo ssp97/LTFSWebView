@@ -148,6 +148,7 @@ tbody tr:last-child td { border-bottom: 0; }
 .toggle-line input { accent-color: #9ee493; }
 .form-help { padding: 12px; color: #81909d !important; background: #111c24; border-left: 2px solid #668b68; }
 .health-line { display: flex; gap: 10px; align-items: center; color: #9ee493; font-size: 13px; }
+.search-highlight { background: #9ee493; color: #10202a; padding: 0 2px; border-radius: 3px; font-weight: 700; }
 
 @media (max-width: 720px) {
   .app-shell { display: block; }
