@@ -72,7 +72,7 @@ Development:
 
 ```text
 Vite       http://localhost:5173
-FastAPI    http://localhost:8080
+FastAPI    http://localhost:27888
 ```
 
 Production:

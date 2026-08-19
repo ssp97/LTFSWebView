@@ -17,7 +17,7 @@ The default source directory is `C:\App\LTFSCopyGUI\schema`. Runtime settings ca
 Health endpoint:
 
 ```text
-http://localhost:8080/api/health
+http://localhost:27888/api/health
 ```
 
 ## Tests

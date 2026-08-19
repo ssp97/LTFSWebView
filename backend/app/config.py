@@ -71,7 +71,7 @@ class AppConfig:
             source_path=_as_path(source.get("path", r"C:\App\LTFSCopyGUI\schema"), PROJECT_ROOT),
             database_path=_as_path(database.get("path", "data/ltfs.db"), PROJECT_ROOT),
             host=str(service.get("host", "0.0.0.0")),
-            port=int(service.get("port", 8080)),
+            port=int(service.get("port", 27888)),
             log_path=_as_path(logging.get("path", "logs/app.log"), PROJECT_ROOT),
             log_level=str(logging.get("level", "INFO")).upper(),
             batch_size=batch_size,
