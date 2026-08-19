@@ -1,14 +1,18 @@
-"""Read-only catalog API plus manual single-file import."""
+"""Catalog, search, settings, and ingestion API routes."""
 
 import logging
+import hashlib
+import os
+import tempfile
 from pathlib import Path
 from typing import Optional
 
 import psutil
-from fastapi import APIRouter, Body, HTTPException, Query, Request
+from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
 from sqlalchemy import func, or_, select
 
 from ..db.models import FileRecord, IngestEvent, MediaReport, Tape, TapeSnapshot
+from ..services.catalog import delete_tape
 from ..services.importer import import_schema
 from ..services.settings import load_runtime_config, save_runtime_settings, settings_payload
 from ..config import with_runtime_settings
@@ -188,6 +192,62 @@ def tapes(
         session.close()
 
 
+@router.post("/tapes/import")
+def upload_schema(request: Request, file: UploadFile = File(...)) -> dict:
+    """Persist a browser-uploaded schema before importing it transactionally."""
+
+    filename = Path(file.filename or "").name
+    if not filename or filename in {".", ".."} or Path(filename).suffix.lower() != ".schema":
+        file.file.close()
+        raise HTTPException(status_code=400, detail="file must be a .schema file")
+
+    upload_directory = request.app.state.config.database_path.parent / "uploads"
+    upload_directory.mkdir(parents=True, exist_ok=True)
+    temporary_path: Optional[Path] = None
+    try:
+        descriptor, temporary_name = tempfile.mkstemp(
+            prefix=".schema-upload-",
+            suffix=".schema",
+            dir=str(upload_directory),
+        )
+        temporary_path = Path(temporary_name)
+        digest = hashlib.sha256()
+        with os.fdopen(descriptor, "wb") as output:
+            while True:
+                chunk = file.file.read(1024 * 1024)
+                if not chunk:
+                    break
+                output.write(chunk)
+                digest.update(chunk)
+
+        # A content-derived path avoids overwriting a valid source with a failed upload.
+        destination = upload_directory / (digest.hexdigest() + ".schema")
+        if destination.exists():
+            temporary_path.unlink()
+            temporary_path = None
+        else:
+            os.replace(str(temporary_path), str(destination))
+            temporary_path = None
+        result = import_schema(
+            request.app.state.engine,
+            destination,
+            config=request.app.state.config,
+        )
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail="could not store uploaded schema: %s" % exc)
+    finally:
+        file.file.close()
+        if temporary_path is not None:
+            try:
+                temporary_path.unlink()
+            except OSError:
+                logger.warning("could not remove temporary upload %s", temporary_path)
+
+    if result.status == "failed":
+        raise HTTPException(status_code=422, detail=result.error_message)
+    return result.__dict__
+
+
 @router.get("/tapes/{tape_id}")
 def tape_detail(tape_id: int, request: Request) -> dict:
     session = request.app.state.session_factory()
@@ -214,6 +274,14 @@ def tape_detail(tape_id: int, request: Request) -> dict:
         return payload
     finally:
         session.close()
+
+
+@router.delete("/tapes/{tape_id}")
+def remove_tape(tape_id: int, request: Request) -> dict:
+    result = delete_tape(request.app.state.engine, tape_id)
+    if result is None:
+        raise HTTPException(status_code=404, detail="tape not found")
+    return result
 
 
 def _file_query(

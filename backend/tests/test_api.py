@@ -1,8 +1,10 @@
 from pathlib import Path
 
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from backend.app.config import AppConfig
+from backend.app.db.models import FileRecord, MediaReport, SchemaSource, Tape, TapeSnapshot
 from backend.app.db.session import create_engine_for_config, initialize_database, session_factory
 from backend.app.main import app
 from backend.app.services.importer import import_schema
@@ -85,6 +87,60 @@ def test_settings_api_persists_runtime_values(tmp_path: Path) -> None:
             assert response.status_code == 200
             assert response.json()["batch_size"] == 25
             assert response.json()["watch_enabled"] is False
+    finally:
+        app.state.config = old_config
+        app.state.engine = old_engine
+        app.state.session_factory = old_factory
+
+
+def test_catalog_can_upload_and_delete_tape(tmp_path: Path) -> None:
+    config = AppConfig(
+        project_root=tmp_path,
+        source_path=tmp_path,
+        database_path=tmp_path / "catalog-actions.db",
+        host="127.0.0.1",
+        port=8080,
+        log_path=tmp_path / "catalog-actions.log",
+        log_level="INFO",
+        batch_size=100,
+        stability_checks=1,
+        stability_delay_seconds=0,
+        startup_scan=False,
+        watch_enabled=False,
+        periodic_scan_seconds=0,
+    )
+    engine = create_engine_for_config(config)
+    initialize_database(engine)
+    old_config = app.state.config
+    old_engine = app.state.engine
+    old_factory = app.state.session_factory
+    app.state.config = config
+    app.state.engine = engine
+    app.state.session_factory = session_factory(engine)
+    try:
+        with TestClient(app) as client:
+            uploaded = client.post(
+                "/api/tapes/import",
+                files={"file": ("uploaded.schema", SCHEMA.read_bytes(), "application/xml")},
+            )
+            assert uploaded.status_code == 200
+            assert uploaded.json()["status"] == "success"
+            tape_id = uploaded.json()["tape_id"]
+
+            deleted = client.delete("/api/tapes/%d" % tape_id)
+            assert deleted.status_code == 200
+            assert deleted.json()["status"] == "deleted"
+            assert client.get("/api/tapes/%d" % tape_id).status_code == 404
+
+        session = session_factory(engine)()
+        try:
+            assert session.scalar(select(Tape).where(Tape.id == tape_id)) is None
+            assert session.scalar(select(FileRecord).where(FileRecord.tape_id == tape_id)) is None
+            assert session.scalar(select(TapeSnapshot).where(TapeSnapshot.tape_id == tape_id)) is None
+            assert session.scalar(select(MediaReport).where(MediaReport.tape_id == tape_id)) is None
+            assert session.scalar(select(SchemaSource)) is None
+        finally:
+            session.close()
     finally:
         app.state.config = old_config
         app.state.engine = old_engine

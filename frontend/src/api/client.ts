@@ -18,3 +18,23 @@ export async function sendJson<T>(path: string, method: 'POST' | 'PUT', body?: u
   }
   return response.json() as Promise<T>
 }
+
+export async function deleteJson<T>(path: string): Promise<T> {
+  const response = await fetch(path, { method: 'DELETE' })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { detail?: string } | null
+    throw new Error(payload?.detail || `Request failed: ${response.status}`)
+  }
+  return response.json() as Promise<T>
+}
+
+export async function uploadFile<T>(path: string, file: File): Promise<T> {
+  const body = new FormData()
+  body.append('file', file)
+  const response = await fetch(path, { method: 'POST', body })
+  if (!response.ok) {
+    const payload = await response.json().catch(() => null) as { detail?: string } | null
+    throw new Error(payload?.detail || `Request failed: ${response.status}`)
+  }
+  return response.json() as Promise<T>
+}

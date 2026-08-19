@@ -20,7 +20,7 @@ python -m pytest backend/tests -q
 git diff --check
 ```
 
-The backend test suite currently passes with 15 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, and paginated API responses.
+The backend test suite currently passes with 17 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, and tape deletion.
 
 From `C:\App\LTFSWebView\frontend`, after Node.js LTS is installed with `scoop install nodejs-lts`:
 
@@ -30,6 +30,17 @@ npm run build
 ```
 
 The frontend production build is verified. `npm run dev` is defined for local development but has not been kept running as part of verification.
+
+On this Windows workspace, Scoop is installed at `C:\App\scoop`. OpenCode terminal sessions can retain an older inherited `PATH` even after Node.js LTS is installed, causing `node` and `npm` to appear unavailable. If either command is not found, refresh the current PowerShell session before running the frontend commands:
+
+```powershell
+$nodeRoot = scoop prefix nodejs-lts
+$env:Path = "$nodeRoot;$nodeRoot\bin;C:\App\scoop\shims;$env:Path"
+node --version
+npm --version
+```
+
+The required order is PATH refresh, `node --version`, `npm --version`, then `npm install` or `npm run build` from `frontend`. The verified installation currently reports Node.js `v24.19.0` and npm `11.17.0`.
 
 The following real-source checks were also run read-only against the external installation:
 
