@@ -8,6 +8,8 @@ from backend.app.db.models import FileRecord, MediaReport, SchemaSource, Tape, T
 from backend.app.db.session import create_engine_for_config, initialize_database, session_factory
 from backend.app.main import app
 from backend.app.services.importer import import_schema
+from backend.app.services.scanner import ScanManager
+from backend.app.services.watcher import SourceWatcher
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -152,3 +154,58 @@ def test_catalog_can_upload_and_delete_tape(tmp_path: Path) -> None:
         app.state.config = old_config
         app.state.engine = old_engine
         app.state.session_factory = old_factory
+
+
+def test_ingest_can_clear_source_schema_files(tmp_path: Path) -> None:
+    source = tmp_path / "schema"
+    source.mkdir()
+    (source / "one.schema").write_bytes(SCHEMA.read_bytes())
+    (source / "report.cm").write_bytes(CM.read_bytes())
+    config = AppConfig(
+        project_root=tmp_path,
+        source_path=source,
+        database_path=tmp_path / "clear-schema.db",
+        host="127.0.0.1",
+        port=8080,
+        log_path=tmp_path / "clear-schema.log",
+        log_level="INFO",
+        batch_size=100,
+        stability_checks=1,
+        stability_delay_seconds=0,
+        startup_scan=False,
+        watch_enabled=False,
+        periodic_scan_seconds=0,
+    )
+    engine = create_engine_for_config(config)
+    initialize_database(engine)
+    import_schema(engine, source / "one.schema", config)
+    manager = ScanManager(engine, config)
+    watcher = SourceWatcher(manager, config)
+    old_config = app.state.config
+    old_engine = app.state.engine
+    old_factory = app.state.session_factory
+    old_manager = app.state.scan_manager
+    old_watcher = app.state.watcher
+    app.state.config = config
+    app.state.engine = engine
+    app.state.session_factory = session_factory(engine)
+    app.state.scan_manager = manager
+    app.state.watcher = watcher
+    try:
+        with TestClient(app) as client:
+            response = client.post("/api/ingest/clear-schemas")
+            assert response.status_code == 200
+            assert response.json()["files_deleted"] == 1
+            assert not (source / "one.schema").exists()
+            assert (source / "report.cm").exists()
+            session = session_factory(engine)()
+            try:
+                assert session.scalar(select(Tape)) is not None
+            finally:
+                session.close()
+    finally:
+        app.state.config = old_config
+        app.state.engine = old_engine
+        app.state.session_factory = old_factory
+        app.state.scan_manager = old_manager
+        app.state.watcher = old_watcher

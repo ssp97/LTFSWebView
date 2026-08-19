@@ -470,6 +470,22 @@ def start_scan(request: Request, source_path: Optional[str] = None) -> dict:
         raise HTTPException(status_code=400, detail=str(exc))
 
 
+@router.post("/ingest/clear-schemas")
+def clear_schema_files(request: Request) -> dict:
+    """Delete source schema files without removing the indexed catalog."""
+
+    watcher = request.app.state.watcher
+    watcher.stop()
+    try:
+        return request.app.state.scan_manager.clear_schema_files()
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc))
+    except OSError as exc:
+        raise HTTPException(status_code=500, detail=str(exc))
+    finally:
+        watcher.start()
+
+
 @router.post("/ingest/import")
 def import_one(request: Request, source_file: str, cm_file: Optional[str] = None) -> dict:
     source = Path(source_file)

@@ -109,3 +109,24 @@ def test_scanner_discovers_schema_files_and_imports_serially(tmp_path: Path) -> 
     assert state["discovered"] == 1
     assert state["succeeded"] == 1
     assert state["failed"] == 0
+
+
+def test_scanner_clears_schema_files_but_preserves_media_reports(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    source_root = tmp_path / "source"
+    source_root.mkdir()
+    (source_root / "nested").mkdir()
+    (source_root / "nested" / "one.schema").write_bytes(SCHEMA.read_bytes())
+    (source_root / "two.SCHEMA").write_bytes(SCHEMA.read_bytes())
+    (source_root / "nested" / "one.cm").write_bytes(CM.read_bytes())
+    manager = ScanManager(engine, config)
+    try:
+        result = manager.clear_schema_files(source_root)
+    finally:
+        manager.shutdown()
+
+    assert result["status"] == "cleared"
+    assert result["files_deleted"] == 2
+    assert not (source_root / "nested" / "one.schema").exists()
+    assert not (source_root / "two.SCHEMA").exists()
+    assert (source_root / "nested" / "one.cm").exists()

@@ -20,7 +20,7 @@ python -m pytest backend/tests -q
 git diff --check
 ```
 
-The backend test suite currently passes with 17 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, and tape deletion.
+The backend test suite currently passes with 19 tests. It covers sanitized parser fixtures, transactional import behavior, scan behavior, watcher debounce behavior, settings persistence, empty-barcode fallback, paginated API responses, browser schema upload, tape deletion, and clearing source schema files.
 
 From `C:\App\LTFSWebView\frontend`, after Node.js LTS is installed with `scoop install nodejs-lts`:
 

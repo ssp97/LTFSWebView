@@ -1,6 +1,7 @@
 """Recursive source scanner and single background import worker."""
 
 import logging
+import os
 import threading
 import time
 from concurrent.futures import Future, ThreadPoolExecutor
@@ -99,6 +100,42 @@ class ScanManager:
             self._pending_jobs = 1
         self._run(root)
         return self.state()
+
+    def clear_schema_files(self, root_path: Optional[Path] = None) -> dict:
+        """Remove source schema files after queued imports have completed."""
+
+        root = Path(root_path or self.config.source_path)
+        if not root.is_dir():
+            raise ValueError("scan root does not exist or is not a directory: %s" % root)
+        with self._lock:
+            future = self._submit_locked(self._clear_schema_files, root)
+        return future.result()
+
+    @staticmethod
+    def _clear_schema_files(root: Path) -> dict:
+        deleted = 0
+        failures = []
+        for directory, _subdirectories, filenames in os.walk(str(root)):
+            for filename in filenames:
+                if not filename.lower().endswith(".schema"):
+                    continue
+                source = Path(directory) / filename
+                try:
+                    source.unlink()
+                    deleted += 1
+                except OSError as exc:
+                    failures.append("%s: %s" % (source, exc))
+
+        if failures:
+            raise OSError(
+                "could not remove %d schema file(s); %d removed: %s"
+                % (len(failures), deleted, "; ".join(failures[:3]))
+            )
+        return {
+            "status": "cleared",
+            "root_path": str(root.resolve()),
+            "files_deleted": deleted,
+        }
 
     def enqueue_file(self, source: Path, force: bool = False) -> bool:
         """Queue one stable source for the same serial import executor."""
