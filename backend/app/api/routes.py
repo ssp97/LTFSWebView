@@ -313,17 +313,29 @@ def _metadata_value(values: dict, key: str, maximum: int):
     return True, normalized or None
 
 
+def _lto_generation_value(values: dict):
+    if "lto_generation" not in values:
+        return False, None
+    value = values["lto_generation"]
+    if value is None:
+        return True, None
+    if isinstance(value, bool) or not isinstance(value, int):
+        raise HTTPException(status_code=422, detail="lto_generation must be an integer or null")
+    if value < 1 or value > 99:
+        raise HTTPException(status_code=422, detail="lto_generation must be between 1 and 99")
+    return True, value
 
 
 @router.put("/tapes/{tape_id}")
 def update_tape(tape_id: int, request: Request, values: dict = Body(...)) -> dict:
     """Update user-managed tape metadata without changing its indexed snapshot."""
 
-    unknown = set(values).difference({"name", "notes"})
+    unknown = set(values).difference({"name", "notes", "lto_generation"})
     if unknown:
         raise HTTPException(status_code=422, detail="unsupported tape fields: %s" % ", ".join(sorted(unknown)))
     has_name, name = _metadata_value(values, "name", 255)
     has_notes, notes = _metadata_value(values, "notes", 10000)
+    has_lto_generation, lto_generation = _lto_generation_value(values)
 
     session = request.app.state.session_factory()
     try:
@@ -335,6 +347,9 @@ def update_tape(tape_id: int, request: Request, values: dict = Body(...)) -> dic
                 tape.name = name
             if has_notes:
                 tape.notes = notes
+            if has_lto_generation:
+                tape.lto_generation = lto_generation
+                tape.lto_generation_manual = True
             payload = _tape_detail_payload(session, tape)
         return payload
     finally:

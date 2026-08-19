@@ -46,6 +46,10 @@ def initialize_database(engine: Engine) -> None:
             connection.execute(text("ALTER TABLE tapes ADD COLUMN name VARCHAR(255)"))
         if "notes" not in existing_tape_columns:
             connection.execute(text("ALTER TABLE tapes ADD COLUMN notes TEXT"))
+        if "lto_generation_manual" not in existing_tape_columns:
+            connection.execute(
+                text("ALTER TABLE tapes ADD COLUMN lto_generation_manual BOOLEAN NOT NULL DEFAULT 0")
+            )
     # create_all does not add indexes to tables that already exist.
     with engine.begin() as connection:
         for table in Base.metadata.tables.values():

@@ -21,6 +21,7 @@ _PARTITION_VALUE_RE = re.compile(
     r"^\s*(.+?)\s*/\s*(.+?)(?:\s*\[\s*(\d+)\s+wraps?\s*\])?\s*$",
     re.IGNORECASE,
 )
+_LTO_SUFFIX_RE = re.compile(r"L(\d+)(?=$|[_-])", re.IGNORECASE)
 
 _MULTIPLIERS = {
     "b": 1,
@@ -54,6 +55,18 @@ def _integer(value: str, field: str) -> int:
     if result < 0:
         raise MediaReportParseError("negative integer for %s" % field)
     return result
+
+
+def infer_lto_generation(*values: Optional[str]) -> Optional[int]:
+    """Infer the LTO generation from an L-number barcode or source name."""
+
+    for value in values:
+        if not value:
+            continue
+        match = _LTO_SUFFIX_RE.search(value.strip())
+        if match:
+            return int(match.group(1))
+    return None
 
 
 def parse_cm(path: Path) -> MediaReport:

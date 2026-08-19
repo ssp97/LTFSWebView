@@ -17,7 +17,7 @@ from sqlalchemy.orm import Session
 from ..config import AppConfig
 from ..db.models import FileRecord, IngestEvent, MediaReport, SchemaSource, Tape, TapeSnapshot
 from ..db.session import session_factory
-from ..parsers.cm_parser import parse_cm
+from ..parsers.cm_parser import infer_lto_generation, parse_cm
 from ..parsers.ltfs_xml_parser import SchemaParseError, parse_schema
 from ..parsers.models import MediaReport as ParsedMediaReport
 
@@ -234,7 +234,6 @@ def _media_report_values(report: ParsedMediaReport):
         "used_bytes": report.used_bytes,
         "free_bytes": report.free_bytes,
         "capacity_source": "media_report",
-        "lto_generation": report.lto_generation,
     }
 
 
@@ -370,6 +369,11 @@ def import_schema(
         matching_cm = cm_path or source.with_suffix(".cm")
         if matching_cm.exists():
             report = parse_cm(matching_cm)
+        detected_lto_generation = (
+            report.lto_generation
+            if report is not None and report.lto_generation is not None
+            else infer_lto_generation(parsed.barcode, source.stem)
+        )
 
         session = session_factory(engine)()
         stage_attached = False
@@ -436,6 +440,8 @@ def import_schema(
                 tape.volume_uuid = parsed.volume_uuid
                 tape.label = parsed.barcode
                 tape.generation = parsed.generation
+                if not tape.lto_generation_manual and detected_lto_generation is not None:
+                    tape.lto_generation = detected_lto_generation
                 tape.used_bytes = used_bytes
                 tape.file_count = parsed.file_count
                 tape.directory_count = parsed.directory_count

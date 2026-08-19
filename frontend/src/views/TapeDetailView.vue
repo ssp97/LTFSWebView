@@ -2,7 +2,7 @@
 import { computed, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 import { getJson, sendJson } from '../api/client'
-import { formatBytes, formatDate, formatNumber } from '../api/format'
+import { formatBytes, formatDate, formatLtoGeneration, formatNumber } from '../api/format'
 import type { FileRecord, Page, TapeDetail } from '../types'
 import { translateStatus, useI18n } from '../i18n'
 
@@ -18,6 +18,8 @@ const loading = ref(false)
 const saving = ref(false)
 const editName = ref('')
 const editNotes = ref('')
+const editLtoGeneration = ref<number | null>(null)
+const ltoGenerationOptions = Array.from({ length: 20 }, (_, index) => index + 1)
 
 const breadcrumbs = computed(() => currentPath.value ? currentPath.value.split('/').filter(Boolean) : [])
 
@@ -28,6 +30,7 @@ function pathFromRoute() {
 function syncEditor(detail: TapeDetail) {
   editName.value = detail.name || ''
   editNotes.value = detail.notes || ''
+  editLtoGeneration.value = detail.lto_generation
 }
 
 async function load() {
@@ -59,6 +62,7 @@ async function saveMetadata() {
     const updated = await sendJson<TapeDetail>(`/api/tapes/${tape.value.id}`, 'PUT', {
       name: editName.value,
       notes: editNotes.value,
+      lto_generation: editLtoGeneration.value,
     })
     tape.value = updated
     syncEditor(updated)
@@ -100,8 +104,8 @@ onMounted(() => { currentPath.value = pathFromRoute(); load() })
     <div v-if="notice" class="notice notice-success">{{ notice }}</div>
     <template v-if="tape">
        <div class="page-header"><div><p class="eyebrow">{{ t('catalogTapeDetail') }}</p><h2>{{ tape.name || tape.barcode || t('unlabelledTape') }}</h2><p v-if="tape.name && tape.barcode" class="mono">{{ tape.barcode }}</p><p class="mono">{{ tape.volume_uuid || t('noVolumeUuid') }}</p></div><RouterLink class="button button-quiet" to="/tapes">{{ t('backToCatalog') }}</RouterLink></div>
-       <article class="panel tape-metadata-panel"><div class="panel-heading"><div><h3>{{ t('tapeMetadata') }}</h3><p>{{ t('tapeMetadataHelp') }}</p></div></div><form class="tape-metadata-form" @submit.prevent="saveMetadata"><label>{{ t('tapeName') }}<input v-model="editName" class="input" type="text" maxlength="255" :placeholder="t('tapeNamePlaceholder')" /></label><label>{{ t('tapeNotes') }}<textarea v-model="editNotes" class="input tape-notes-input" rows="4" maxlength="10000" :placeholder="t('tapeNotesPlaceholder')"></textarea></label><div class="tape-edit-actions"><button class="button button-primary" type="submit" :disabled="saving">{{ saving ? t('savingTape') : t('saveTape') }}</button><button class="button button-quiet" type="button" :disabled="saving" @click="cancelMetadata">{{ t('cancel') }}</button></div></form></article>
-       <div class="metric-grid metric-grid-wide"><article class="metric-card"><span>{{ t('generation') }}</span><strong>GEN {{ tape.generation ?? '--' }}</strong><small>{{ tape.snapshot?.update_time ? formatDate(tape.snapshot.update_time) : t('noUpdateTime') }}</small></article><article class="metric-card"><span>{{ t('indexedFiles') }}</span><strong>{{ formatNumber(tape.file_count) }}</strong><small>{{ formatNumber(tape.directory_count) }} {{ t('directories') }}</small></article><article class="metric-card"><span>{{ t('capacity') }}</span><strong>{{ formatBytes(tape.capacity_bytes) }}</strong><small>{{ tape.capacity_source ? translateStatus(tape.capacity_source, t) : t('notReported') }}</small></article><article class="metric-card"><span>{{ t('free') }}</span><strong>{{ formatBytes(tape.free_bytes) }}</strong><small>{{ tape.report?.format || t('mediaFormatUnknown') }}</small></article></div>
+       <article class="panel tape-metadata-panel"><div class="panel-heading"><div><h3>{{ t('tapeMetadata') }}</h3><p>{{ t('tapeMetadataHelp') }}</p></div></div><form class="tape-metadata-form" @submit.prevent="saveMetadata"><label>{{ t('tapeName') }}<input v-model="editName" class="input" type="text" maxlength="255" :placeholder="t('tapeNamePlaceholder')" /></label><label>{{ t('ltoGeneration') }}<select v-model="editLtoGeneration" class="input"><option :value="null">{{ t('unknownLtoGeneration') }}</option><option v-for="generation in ltoGenerationOptions" :key="generation" :value="generation">LTO-{{ generation }}</option></select></label><label>{{ t('tapeNotes') }}<textarea v-model="editNotes" class="input tape-notes-input" rows="4" maxlength="10000" :placeholder="t('tapeNotesPlaceholder')"></textarea></label><div class="tape-edit-actions"><button class="button button-primary" type="submit" :disabled="saving">{{ saving ? t('savingTape') : t('saveTape') }}</button><button class="button button-quiet" type="button" :disabled="saving" @click="cancelMetadata">{{ t('cancel') }}</button></div></form></article>
+       <div class="metric-grid metric-grid-wide"><article class="metric-card"><span>{{ t('ltoGeneration') }}</span><strong>{{ formatLtoGeneration(tape.lto_generation) }}</strong><small>{{ t('ltoGenerationHelp') }}</small></article><article class="metric-card"><span>{{ t('indexGeneration') }}</span><strong>GEN {{ tape.generation ?? '--' }}</strong><small>{{ tape.snapshot?.update_time ? formatDate(tape.snapshot.update_time) : t('noUpdateTime') }}</small></article><article class="metric-card"><span>{{ t('indexedFiles') }}</span><strong>{{ formatNumber(tape.file_count) }}</strong><small>{{ formatNumber(tape.directory_count) }} {{ t('directories') }}</small></article><article class="metric-card"><span>{{ t('capacity') }}</span><strong>{{ formatBytes(tape.capacity_bytes) }}</strong><small>{{ tape.capacity_source ? translateStatus(tape.capacity_source, t) : t('notReported') }}</small></article><article class="metric-card"><span>{{ t('free') }}</span><strong>{{ formatBytes(tape.free_bytes) }}</strong><small>{{ tape.report?.format || t('mediaFormatUnknown') }}</small></article></div>
       <article class="panel browser-panel">
          <div class="panel-heading"><div><h3>{{ t('indexBrowser') }}</h3><div class="breadcrumbs"><button class="breadcrumb" @click="root">{{ t('root') }}</button><template v-for="(crumb, index) in breadcrumbs" :key="crumb + index"><span>/</span><button class="breadcrumb" @click="goTo(index)">{{ crumb }}</button></template></div></div><span class="muted">{{ files ? formatNumber(files.total) : '--' }} {{ t('directChildren') }}</span></div>
          <div v-if="loading" class="empty-state">{{ t('loadingIndex') }}</div>

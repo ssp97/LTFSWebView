@@ -48,6 +48,8 @@ def test_import_replaces_snapshot_and_duplicate_is_ignored(tmp_path: Path) -> No
         tape = session.scalar(select(Tape))
         rows = session.scalars(select(FileRecord).where(FileRecord.tape_id == tape.id)).all()
         assert tape.barcode == "XM0001L5"
+        assert tape.lto_generation == 5
+        assert tape.lto_generation_manual is False
         assert tape.capacity_source == "media_report"
         assert {row.path for row in rows} == {"readme.txt", "资料 2026", "资料 2026/报告.final.ZIP"}
         assert session.scalar(select(IngestEvent.status).order_by(IngestEvent.id.desc())) == "duplicate"
@@ -55,8 +57,42 @@ def test_import_replaces_snapshot_and_duplicate_is_ignored(tmp_path: Path) -> No
         session.close()
 
 
+def test_import_infers_lto_generation_without_media_report(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    source = tmp_path / "without-report.schema"
+    source.write_bytes(SCHEMA.read_bytes())
+
+    assert import_schema(engine, source, config).status == "success"
+    session = session_factory(engine)()
+    try:
+        tape = session.scalar(select(Tape))
+        assert tape.lto_generation == 5
+        assert tape.lto_generation_manual is False
+    finally:
+        session.close()
 
 
+def test_manual_lto_generation_survives_reimport(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    assert import_schema(engine, SCHEMA, config).status == "success"
+
+    session = session_factory(engine)()
+    try:
+        with session.begin():
+            tape = session.scalar(select(Tape))
+            tape.lto_generation = None
+            tape.lto_generation_manual = True
+    finally:
+        session.close()
+
+    assert import_schema(engine, SCHEMA, config, force=True).status == "success"
+    session = session_factory(engine)()
+    try:
+        tape = session.scalar(select(Tape))
+        assert tape.lto_generation is None
+        assert tape.lto_generation_manual is True
+    finally:
+        session.close()
 
 
 def test_stale_snapshot_does_not_replace_active_data(tmp_path: Path) -> None:

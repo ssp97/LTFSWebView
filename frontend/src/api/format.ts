@@ -15,3 +15,7 @@ export function formatDate(value: string | null | undefined): string {
 export function formatNumber(value: number | null | undefined): string {
   return value === null || value === undefined ? '--' : value.toLocaleString(document.documentElement.lang || undefined)
 }
+
+export function formatLtoGeneration(value: number | null | undefined): string {
+  return value === null || value === undefined ? 'LTO' : `LTO-${value}`
+}

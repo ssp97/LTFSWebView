@@ -29,6 +29,7 @@ class Tape(Base):
     free_bytes = Column(Integer, nullable=True)
     capacity_source = Column(String(64), nullable=True)
     lto_generation = Column(Integer, nullable=True)
+    lto_generation_manual = Column(Boolean, nullable=False, default=False)
     status = Column(String(32), nullable=False, default="active")
     file_count = Column(Integer, nullable=False, default=0)
     directory_count = Column(Integer, nullable=False, default=0)

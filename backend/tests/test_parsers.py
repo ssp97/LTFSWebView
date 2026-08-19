@@ -2,7 +2,7 @@ from pathlib import Path
 
 import pytest
 
-from backend.app.parsers.cm_parser import MediaReportParseError, parse_cm
+from backend.app.parsers.cm_parser import MediaReportParseError, infer_lto_generation, parse_cm
 from backend.app.parsers.ltfs_xml_parser import SchemaParseError, parse_schema
 
 
@@ -90,6 +90,12 @@ def test_cm_parses_binary_units_and_partitions() -> None:
     assert report.partitions[1].used_bytes == int(278.67 * 1024**3)
     assert report.capacity_bytes == report.partitions[0].capacity_bytes + report.partitions[1].capacity_bytes
     assert report.free_bytes == report.capacity_bytes - report.used_bytes
+
+
+def test_lto_generation_can_be_inferred_from_barcode_or_source_name() -> None:
+    assert infer_lto_generation("BK0000L5") == 5
+    assert infer_lto_generation("LTFSIndex_Load_BK0000L5_20260820.schema") == 5
+    assert infer_lto_generation("BK0017") is None
 
 
 def test_cm_rejects_invalid_recognized_quantity(tmp_path: Path) -> None:

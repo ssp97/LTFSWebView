@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { getJson, sendJson } from '../api/client'
-import { formatBytes, formatDate, formatNumber } from '../api/format'
+import { formatBytes, formatDate, formatLtoGeneration, formatNumber } from '../api/format'
 import type { DashboardData, HealthResponse, IngestState } from '../types'
 import { translateStatus, useI18n } from '../i18n'
 
@@ -94,11 +94,11 @@ onMounted(load)
        <div class="panel-heading"><h3>{{ t('tapeUsage') }}</h3><RouterLink class="text-link" to="/tapes">{{ t('openCatalog') }}</RouterLink></div>
       <div class="table-wrap">
         <table>
-            <thead><tr><th>{{ t('tapeName') }}</th><th>{{ t('lto') }}</th><th>{{ t('generation') }}</th><th>{{ t('files') }}</th><th>{{ t('used') }}</th><th>{{ t('free') }}</th></tr></thead>
+            <thead><tr><th>{{ t('tapeName') }}</th><th>{{ t('lto') }}</th><th>{{ t('indexGeneration') }}</th><th>{{ t('files') }}</th><th>{{ t('used') }}</th><th>{{ t('free') }}</th></tr></thead>
           <tbody>
             <tr v-for="tape in dashboard.tapes.slice(0, 8)" :key="tape.id">
                 <td><RouterLink class="table-link" :to="`/tapes/${tape.id}`">{{ tape.name || tape.barcode || t('unlabelled') }}</RouterLink><small v-if="tape.name && tape.barcode" class="table-subline mono">{{ tape.barcode }}</small></td>
-              <td>{{ tape.lto_generation ? `LTO-${tape.lto_generation}` : '--' }}</td>
+              <td>{{ formatLtoGeneration(tape.lto_generation) }}</td>
               <td>GEN {{ tape.generation ?? '--' }}</td>
               <td>{{ formatNumber(tape.file_count) }}</td>
               <td>{{ formatBytes(tape.used_bytes) }}</td>

@@ -135,6 +135,7 @@ def test_catalog_can_upload_and_delete_tape(tmp_path: Path) -> None:
             assert uploaded.status_code == 200
             assert uploaded.json()["status"] == "success"
             tape_id = uploaded.json()["tape_id"]
+            assert client.get("/api/tapes/%d" % tape_id).json()["lto_generation"] == 5
 
             updated = client.put(
                 "/api/tapes/%d" % tape_id,
@@ -143,6 +144,9 @@ def test_catalog_can_upload_and_delete_tape(tmp_path: Path) -> None:
             assert updated.status_code == 200
             assert updated.json()["name"] == "项目归档"
             assert updated.json()["notes"] == "放在 3 号柜。\n仅供检索。"
+            updated = client.put("/api/tapes/%d" % tape_id, json={"lto_generation": None})
+            assert updated.status_code == 200
+            assert updated.json()["lto_generation"] is None
             assert client.get("/api/tapes?q=项目").json()["total"] == 1
             assert client.get("/api/tapes/%d" % tape_id).json()["name"] == "项目归档"
             assert client.get("/api/files/search?q=readme").json()["items"][0]["tape_name"] == "项目归档"
