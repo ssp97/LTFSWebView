@@ -3,6 +3,9 @@ import { onMounted, onUnmounted, ref } from 'vue'
 import { getJson, sendJson } from '../api/client'
 import { formatDate, formatNumber } from '../api/format'
 import type { IngestEvent, IngestState, Page } from '../types'
+import { translateStatus, useI18n } from '../i18n'
+
+const { t } = useI18n()
 
 const state = ref<IngestState | null>(null)
 const events = ref<Page<IngestEvent> | null>(null)
@@ -17,13 +20,13 @@ async function load() {
     events.value = nextEvents
     error.value = null
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not load ingest state'
+    error.value = cause instanceof Error ? cause.message : t('couldNotLoadIngest')
   }
 }
 
 async function scan() {
   starting.value = true
-  try { state.value = await sendJson<IngestState>('/api/ingest/scan', 'POST') } catch (cause) { error.value = cause instanceof Error ? cause.message : 'Could not start scan' } finally { starting.value = false; await load() }
+  try { state.value = await sendJson<IngestState>('/api/ingest/scan', 'POST') } catch (cause) { error.value = cause instanceof Error ? cause.message : t('couldNotStartScan') } finally { starting.value = false; await load() }
 }
 
 onMounted(() => { load(); pollTimer = window.setInterval(load, 2500) })
@@ -31,9 +34,9 @@ onUnmounted(() => { if (pollTimer) window.clearInterval(pollTimer) })
 </script>
 
 <template>
-  <section class="page"><div class="page-header"><div><p class="eyebrow">Operations / ingestion</p><h2>Ingest activity</h2><p>Source changes are debounced and imported through one database writer.</p></div><button class="button button-primary" :disabled="starting || state?.status === 'running'" @click="scan">{{ state?.status === 'running' ? 'Scan running' : starting ? 'Starting...' : 'Scan source' }}</button></div>
+   <section class="page"><div class="page-header"><div><p class="eyebrow">{{ t('operationsIngestion') }}</p><h2>{{ t('ingestActivity') }}</h2><p>{{ t('sourceChanges') }}</p></div><button class="button button-primary" :disabled="starting || state?.status === 'running'" @click="scan">{{ state?.status === 'running' ? t('scanRunning') : starting ? t('starting') : t('scanSource') }}</button></div>
     <p v-if="error" class="notice notice-error">{{ error }}</p>
-    <div class="metric-grid metric-grid-wide"><article class="metric-card"><span>Status</span><strong>{{ state?.status || 'idle' }}</strong><small>{{ state?.current_file || 'No active source' }}</small></article><article class="metric-card"><span>Discovered</span><strong>{{ formatNumber(state?.discovered) }}</strong><small>{{ formatNumber(state?.processed) }} processed</small></article><article class="metric-card"><span>Successful</span><strong>{{ formatNumber(state?.succeeded) }}</strong><small>{{ formatNumber(state?.skipped) }} skipped</small></article><article class="metric-card"><span>Failed</span><strong>{{ formatNumber(state?.failed) }}</strong><small>{{ state?.last_error || 'No recent errors' }}</small></article></div>
-    <article class="panel"><div class="panel-heading"><h3>Import events</h3><span class="muted">{{ events ? formatNumber(events.total) : '--' }} total</span></div><div v-if="events?.items.length" class="table-wrap"><table><thead><tr><th>Status</th><th>Source</th><th>Items</th><th>Duration</th><th>Started</th><th>Error</th></tr></thead><tbody><tr v-for="event in events.items" :key="event.id"><td><span :class="['badge', event.status === 'failed' ? 'badge-red' : event.status === 'success' ? 'badge-green' : 'badge-neutral']">{{ event.status }}</span></td><td class="truncate mono">{{ event.source_file }}</td><td>{{ formatNumber(event.items_added) }}</td><td>{{ event.duration_ms ?? '--' }} ms</td><td>{{ formatDate(event.started_at) }}</td><td class="muted truncate">{{ event.error_message || '--' }}</td></tr></tbody></table></div><div v-else class="empty-state">No import events yet.</div></article>
+     <div class="metric-grid metric-grid-wide"><article class="metric-card"><span>{{ t('status') }}</span><strong>{{ translateStatus(state?.status || 'idle', t) }}</strong><small>{{ state?.current_file || t('noActiveSource') }}</small></article><article class="metric-card"><span>{{ t('discovered') }}</span><strong>{{ formatNumber(state?.discovered) }}</strong><small>{{ formatNumber(state?.processed) }} {{ t('processed') }}</small></article><article class="metric-card"><span>{{ t('successful') }}</span><strong>{{ formatNumber(state?.succeeded) }}</strong><small>{{ formatNumber(state?.skipped) }} {{ t('skipped') }}</small></article><article class="metric-card"><span>{{ t('failed') }}</span><strong>{{ formatNumber(state?.failed) }}</strong><small>{{ state?.last_error || t('noRecentErrors') }}</small></article></div>
+     <article class="panel"><div class="panel-heading"><h3>{{ t('importEvents') }}</h3><span class="muted">{{ events ? formatNumber(events.total) : '--' }} {{ t('total') }}</span></div><div v-if="events?.items.length" class="table-wrap"><table><thead><tr><th>{{ t('status') }}</th><th>{{ t('eventSource') }}</th><th>{{ t('items') }}</th><th>{{ t('duration') }}</th><th>{{ t('started') }}</th><th>{{ t('error') }}</th></tr></thead><tbody><tr v-for="event in events.items" :key="event.id"><td><span :class="['badge', event.status === 'failed' ? 'badge-red' : event.status === 'success' ? 'badge-green' : 'badge-neutral']">{{ translateStatus(event.status, t) }}</span></td><td class="truncate mono">{{ event.source_file }}</td><td>{{ formatNumber(event.items_added) }}</td><td>{{ event.duration_ms ?? '--' }} ms</td><td>{{ formatDate(event.started_at) }}</td><td class="muted truncate">{{ event.error_message || '--' }}</td></tr></tbody></table></div><div v-else class="empty-state">{{ t('noImportEvents') }}</div></article>
   </section>
 </template>

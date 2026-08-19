@@ -9,9 +9,9 @@ export function formatBytes(value: number | null | undefined): string {
 export function formatDate(value: string | null | undefined): string {
   if (!value) return '--'
   const date = new Date(value)
-  return Number.isNaN(date.getTime()) ? value : date.toLocaleString()
+  return Number.isNaN(date.getTime()) ? value : date.toLocaleString(document.documentElement.lang || undefined)
 }
 
 export function formatNumber(value: number | null | undefined): string {
-  return value === null || value === undefined ? '--' : value.toLocaleString()
+  return value === null || value === undefined ? '--' : value.toLocaleString(document.documentElement.lang || undefined)
 }

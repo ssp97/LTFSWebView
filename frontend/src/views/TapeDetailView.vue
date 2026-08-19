@@ -4,6 +4,9 @@ import { useRoute } from 'vue-router'
 import { getJson } from '../api/client'
 import { formatBytes, formatDate, formatNumber } from '../api/format'
 import type { FileRecord, Page, TapeDetail } from '../types'
+import { translateStatus, useI18n } from '../i18n'
+
+const { t } = useI18n()
 
 const route = useRoute()
 const tape = ref<TapeDetail | null>(null)
@@ -27,7 +30,7 @@ async function load() {
     files.value = listing
     error.value = null
   } catch (cause) {
-    error.value = cause instanceof Error ? cause.message : 'Could not load tape'
+    error.value = cause instanceof Error ? cause.message : t('couldNotLoadTape')
   } finally {
     loading.value = false
   }
@@ -57,16 +60,16 @@ onMounted(load)
   <section class="page">
     <div v-if="error" class="notice notice-error">{{ error }}</div>
     <template v-if="tape">
-      <div class="page-header"><div><p class="eyebrow">Catalog / tape detail</p><h2>{{ tape.barcode || 'Unlabelled tape' }}</h2><p class="mono">{{ tape.volume_uuid || 'No volume UUID' }}</p></div><RouterLink class="button button-quiet" to="/tapes">Back to catalog</RouterLink></div>
-      <div class="metric-grid metric-grid-wide"><article class="metric-card"><span>Generation</span><strong>GEN {{ tape.generation ?? '--' }}</strong><small>{{ tape.snapshot?.update_time ? formatDate(tape.snapshot.update_time) : 'No update time' }}</small></article><article class="metric-card"><span>Indexed files</span><strong>{{ formatNumber(tape.file_count) }}</strong><small>{{ formatNumber(tape.directory_count) }} directories</small></article><article class="metric-card"><span>Capacity</span><strong>{{ formatBytes(tape.capacity_bytes) }}</strong><small>{{ tape.capacity_source || 'not reported' }}</small></article><article class="metric-card"><span>Free</span><strong>{{ formatBytes(tape.free_bytes) }}</strong><small>{{ tape.report?.format || 'Media format unknown' }}</small></article></div>
+       <div class="page-header"><div><p class="eyebrow">{{ t('catalogTapeDetail') }}</p><h2>{{ tape.barcode || t('unlabelledTape') }}</h2><p class="mono">{{ tape.volume_uuid || t('noVolumeUuid') }}</p></div><RouterLink class="button button-quiet" to="/tapes">{{ t('backToCatalog') }}</RouterLink></div>
+       <div class="metric-grid metric-grid-wide"><article class="metric-card"><span>{{ t('generation') }}</span><strong>GEN {{ tape.generation ?? '--' }}</strong><small>{{ tape.snapshot?.update_time ? formatDate(tape.snapshot.update_time) : t('noUpdateTime') }}</small></article><article class="metric-card"><span>{{ t('indexedFiles') }}</span><strong>{{ formatNumber(tape.file_count) }}</strong><small>{{ formatNumber(tape.directory_count) }} {{ t('directories') }}</small></article><article class="metric-card"><span>{{ t('capacity') }}</span><strong>{{ formatBytes(tape.capacity_bytes) }}</strong><small>{{ tape.capacity_source ? translateStatus(tape.capacity_source, t) : t('notReported') }}</small></article><article class="metric-card"><span>{{ t('free') }}</span><strong>{{ formatBytes(tape.free_bytes) }}</strong><small>{{ tape.report?.format || t('mediaFormatUnknown') }}</small></article></div>
       <article class="panel browser-panel">
-        <div class="panel-heading"><div><h3>Index browser</h3><div class="breadcrumbs"><button class="breadcrumb" @click="root">Root</button><template v-for="(crumb, index) in breadcrumbs" :key="crumb + index"><span>/</span><button class="breadcrumb" @click="goTo(index)">{{ crumb }}</button></template></div></div><span class="muted">{{ files ? formatNumber(files.total) : '--' }} direct children</span></div>
-        <div v-if="loading" class="empty-state">Loading index...</div>
-        <div v-else-if="files?.items.length" class="table-wrap"><table><thead><tr><th>Name</th><th>Type</th><th>Size</th><th>Modified</th><th>UID</th></tr></thead><tbody><tr v-for="item in files.items" :key="item.id" :class="{ clickable: item.is_directory }" @dblclick="openDirectory(item)"><td><button v-if="item.is_directory" class="file-name-button" @click="openDirectory(item)">{{ item.name }}</button><span v-else><strong>{{ item.name }}</strong></span></td><td>{{ item.is_directory ? 'Directory' : item.extension || 'File' }}</td><td>{{ item.is_directory ? '--' : formatBytes(item.size_bytes) }}</td><td>{{ formatDate(item.modified_at) }}</td><td class="mono">{{ item.file_uid ?? '--' }}</td></tr></tbody></table></div>
-        <div v-else-if="!loading" class="empty-state">This directory is empty.</div>
+         <div class="panel-heading"><div><h3>{{ t('indexBrowser') }}</h3><div class="breadcrumbs"><button class="breadcrumb" @click="root">{{ t('root') }}</button><template v-for="(crumb, index) in breadcrumbs" :key="crumb + index"><span>/</span><button class="breadcrumb" @click="goTo(index)">{{ crumb }}</button></template></div></div><span class="muted">{{ files ? formatNumber(files.total) : '--' }} {{ t('directChildren') }}</span></div>
+         <div v-if="loading" class="empty-state">{{ t('loadingIndex') }}</div>
+         <div v-else-if="files?.items.length" class="table-wrap"><table><thead><tr><th>{{ t('name') }}</th><th>{{ t('type') }}</th><th>{{ t('size') }}</th><th>{{ t('modified') }}</th><th>{{ t('uid') }}</th></tr></thead><tbody><tr v-for="item in files.items" :key="item.id" :class="{ clickable: item.is_directory }" @dblclick="openDirectory(item)"><td><button v-if="item.is_directory" class="file-name-button" @click="openDirectory(item)">{{ item.name }}</button><span v-else><strong>{{ item.name }}</strong></span></td><td>{{ item.is_directory ? t('directory') : item.extension || t('file') }}</td><td>{{ item.is_directory ? '--' : formatBytes(item.size_bytes) }}</td><td>{{ formatDate(item.modified_at) }}</td><td class="mono">{{ item.file_uid ?? '--' }}</td></tr></tbody></table></div>
+         <div v-else-if="!loading" class="empty-state">{{ t('emptyDirectory') }}</div>
       </article>
-      <article class="panel"><h3>Snapshot source</h3><dl class="details-list"><div><dt>Schema file</dt><dd class="truncate mono">{{ tape.snapshot?.source_file || '--' }}</dd></div><div><dt>Partition</dt><dd>{{ tape.snapshot?.partition || '--' }} / block {{ tape.snapshot?.start_block ?? '--' }}</dd></div><div><dt>Media serial</dt><dd>{{ tape.report?.serial_number || '--' }}</dd></div></dl></article>
+       <article class="panel"><h3>{{ t('snapshotSource') }}</h3><dl class="details-list"><div><dt>{{ t('schemaFile') }}</dt><dd class="truncate mono">{{ tape.snapshot?.source_file || '--' }}</dd></div><div><dt>{{ t('partition') }}</dt><dd>{{ tape.snapshot?.partition || '--' }} / {{ t('block') }} {{ tape.snapshot?.start_block ?? '--' }}</dd></div><div><dt>{{ t('mediaSerial') }}</dt><dd>{{ tape.report?.serial_number || '--' }}</dd></div></dl></article>
     </template>
-    <div v-else-if="!error" class="panel loading-panel">Loading tape detail...</div>
+     <div v-else-if="!error" class="panel loading-panel">{{ t('loadingTapeDetail') }}</div>
   </section>
 </template>
