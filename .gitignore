@@ -10,3 +10,12 @@ data/*.db-shm
 data/*.db-wal
 data/uploads/
 logs/*.log
+# PyInstaller
+build/
+dist/
+*.manifest
+*.pyinstaller
+LTFSWebView.exe
+# Keep the checked-in spec; ignore auto-generated specs
+*.spec
+!LTFSWebView.spec

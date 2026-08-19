@@ -63,3 +63,32 @@ XM0001L5 schema: 4 files, 0 nested directories
 BK0026L5 schema: 13,774 files, 472 nested directories
 BK0026L5 end-to-end import: successful, approximately 2.39 seconds
 ```
+
+Packaging (Windows exe) verified in this workspace with PyInstaller 6.12.0 and Node.js v24.19.0:
+
+```text
+# 1. Frontend must be built first (produces frontend/dist)
+npm run build
+# from frontend/, or via helper which runs it automatically
+python build_exe.py --frontend
+
+# 2. One-file exe (default) - bundles backend + frontend/dist + config.yaml
+python -m PyInstaller --noconfirm --clean LTFSWebView.spec
+# helper equivalent:
+python build_exe.py
+build.bat
+
+# Output
+dist/LTFSWebView.exe
+
+# 3. Run the exe (portable, config/data/logs alongside exe)
+dist/LTFSWebView.exe
+# -> http://localhost:27888 , http://<lan-ip>:27888
+# Ctrl+C to stop
+```
+
+Notes:
+
+- `backend/app/config.py:11` detects `sys.frozen` / `sys._MEIPASS` and uses the exe directory (`sys.executable` parent) for `data/ltfs.db`, `logs/app.log`, and `config.yaml`; the bundled `frontend/dist` is resolved via `BUNDLE_ROOT` / `_MEIPASS` in `backend/app/main.py:25`.
+- `LTFSWebView.spec:1` is the single spec; `build_exe.py:1` and `build.bat:1` are thin wrappers that ensure `frontend/dist` exists before invoking PyInstaller. Do not commit `build/` or `dist/` (`/.gitignore:14`).
+- The exe is `console=True` (logs to console and `logs/app.log`); `onefile` unpacks to a temp dir on each launch.

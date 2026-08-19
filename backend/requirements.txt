@@ -9,3 +9,6 @@ pytest>=7,<9
 httpx>=0.24,<1
 python-multipart>=0.0.6,<1
 lxml>=6.0,<7
+# Build (Windows exe)
+pyinstaller>=6,<7
+pyinstaller-hooks-contrib>=2024,<2026

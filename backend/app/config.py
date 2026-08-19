@@ -1,5 +1,6 @@
 """Application configuration loaded from the repository YAML file."""
 
+import sys
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Any, Dict, Optional
@@ -7,7 +8,42 @@ from typing import Any, Dict, Optional
 import yaml
 
 
-PROJECT_ROOT = Path(__file__).resolve().parents[2]
+def _get_executable_dir() -> Optional[Path]:
+    if getattr(sys, "frozen", False):
+        return Path(sys.executable).resolve().parent
+    return None
+
+
+def _get_project_root() -> Path:
+    exe_dir = _get_executable_dir()
+    if exe_dir is not None:
+        return exe_dir
+    return Path(__file__).resolve().parents[2]
+
+
+def _get_bundle_root() -> Path:
+    meipass = getattr(sys, "_MEIPASS", None)
+    if meipass is not None:
+        return Path(meipass)
+    return _get_project_root()
+
+
+PROJECT_ROOT = _get_project_root()
+BUNDLE_ROOT = _get_bundle_root()
+
+
+def _resolve_config_path(explicit: Optional[Path]) -> Path:
+    if explicit is not None:
+        return explicit
+    # Frozen exe: prefer config alongside exe, then bundled config
+    if getattr(sys, "frozen", False):
+        exe_config = PROJECT_ROOT / "config.yaml"
+        if exe_config.exists():
+            return exe_config
+        bundle_config = BUNDLE_ROOT / "config.yaml"
+        if bundle_config.exists() and bundle_config != exe_config:
+            return bundle_config
+    return PROJECT_ROOT / "config.yaml"
 
 
 def _as_path(value: Any, base: Path) -> Path:
@@ -42,7 +78,7 @@ class AppConfig:
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "AppConfig":
-        config_path = path or PROJECT_ROOT / "config.yaml"
+        config_path = _resolve_config_path(path)
         raw: Dict[str, Any] = {}
         if config_path.exists():
             with config_path.open("r", encoding="utf-8") as stream:
