@@ -75,6 +75,7 @@ class AppConfig:
     watch_enabled: bool = True
     watch_debounce_seconds: float = 2.0
     periodic_scan_seconds: float = 300.0
+    slow_search_threshold_ms: int = 800
 
     @classmethod
     def load(cls, path: Optional[Path] = None) -> "AppConfig":
@@ -93,6 +94,7 @@ class AppConfig:
         logging = raw.get("logging", {}) or {}
         scan = raw.get("scan", {}) or {}
         watch = raw.get("watch", {}) or {}
+        search = raw.get("search", {}) or {}
 
         batch_size = int(scan.get("batch_size", 1000))
         if batch_size < 1:
@@ -101,6 +103,22 @@ class AppConfig:
         stability_checks = int(scan.get("stability_checks", 2))
         if stability_checks < 1:
             raise ValueError("scan.stability_checks must be positive")
+
+        # slow search threshold: search.slow_log_threshold_ms preferred, fallback to search.slow_threshold_ms
+        # or logging.slow_search_threshold_ms for backward compat
+        raw_threshold = search.get(
+            "slow_log_threshold_ms",
+            search.get(
+                "slow_threshold_ms",
+                logging.get("slow_search_threshold_ms", logging.get("slow_threshold_ms", 800)),
+            ),
+        )
+        try:
+            slow_search_threshold_ms = int(raw_threshold)
+        except (TypeError, ValueError):
+            raise ValueError("search.slow_log_threshold_ms must be an integer (milliseconds)")
+        if slow_search_threshold_ms < 0:
+            raise ValueError("search.slow_log_threshold_ms cannot be negative")
 
         return cls(
             project_root=PROJECT_ROOT,
@@ -117,6 +135,7 @@ class AppConfig:
             watch_enabled=_as_bool(watch.get("enabled", True)),
             watch_debounce_seconds=float(watch.get("debounce_seconds", 2.0)),
             periodic_scan_seconds=float(watch.get("periodic_scan_seconds", 300.0)),
+            slow_search_threshold_ms=slow_search_threshold_ms,
         )
 
 
@@ -133,6 +152,7 @@ def with_runtime_settings(config: AppConfig, values: Dict[str, Any]) -> AppConfi
         ("stability_delay_seconds", float),
         ("watch_debounce_seconds", float),
         ("periodic_scan_seconds", float),
+        ("slow_search_threshold_ms", int),
     ):
         if key in values:
             updates[key] = converter(values[key])
@@ -152,4 +172,6 @@ def with_runtime_settings(config: AppConfig, values: Dict[str, Any]) -> AppConfi
         raise ValueError("watch_debounce_seconds cannot be negative")
     if result.periodic_scan_seconds < 0:
         raise ValueError("periodic_scan_seconds cannot be negative")
+    if result.slow_search_threshold_ms < 0:
+        raise ValueError("slow_search_threshold_ms cannot be negative")
     return result

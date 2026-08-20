@@ -20,6 +20,7 @@ SETTING_KEYS = (
     "watch_enabled",
     "watch_debounce_seconds",
     "periodic_scan_seconds",
+    "slow_search_threshold_ms",
 )
 
 
@@ -33,6 +34,7 @@ def _config_values(config: AppConfig) -> Dict[str, Any]:
         "watch_enabled": config.watch_enabled,
         "watch_debounce_seconds": config.watch_debounce_seconds,
         "periodic_scan_seconds": config.periodic_scan_seconds,
+        "slow_search_threshold_ms": config.slow_search_threshold_ms,
     }
 
 
@@ -43,7 +45,7 @@ def load_runtime_config(session: Session, config: AppConfig) -> AppConfig:
             values[setting.key] = setting.value
     # Values are stored as text to keep the table portable; convert each type
     # before applying validation in with_runtime_settings.
-    for key in ("batch_size", "stability_checks"):
+    for key in ("batch_size", "stability_checks", "slow_search_threshold_ms"):
         if key in values:
             values[key] = int(values[key])
     for key in ("stability_delay_seconds", "watch_debounce_seconds", "periodic_scan_seconds"):

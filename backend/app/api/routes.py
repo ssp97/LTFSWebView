@@ -3,11 +3,11 @@
 import logging
 import hashlib
 import os
+import re
 import tempfile
+import time
 from pathlib import Path
 from typing import Optional
-
-import re
 
 import psutil
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
@@ -555,6 +555,7 @@ def tape_files(
     page: int = Query(1, ge=1),
     page_size: int = Query(50, ge=1, le=200),
 ) -> dict:
+    started = time.perf_counter()
     page, page_size, offset = _page_values(page, page_size)
     session = request.app.state.session_factory()
     try:
@@ -565,6 +566,24 @@ def tape_files(
         rows = session.execute(
             query.order_by(FileRecord.is_directory.desc(), FileRecord.name, FileRecord.id).offset(offset).limit(page_size)
         ).all()
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        threshold = getattr(request.app.state.config, "slow_search_threshold_ms", 800)
+        if elapsed_ms >= threshold:
+            try:
+                client = request.client.host if request.client else "-"
+            except Exception:
+                client = "-"
+            logger.warning(
+                "slow browse tape_id=%s path=%r page=%s page_size=%s total=%s returned=%s duration_ms=%.1f client=%s",
+                tape_id,
+                path,
+                page,
+                page_size,
+                total,
+                len(rows),
+                elapsed_ms,
+                client,
+            )
         return {
             "items": [_file_payload(item, barcode, name) for item, barcode, name in rows],
             "page": page,
@@ -587,13 +606,19 @@ def search_files(
     sort: str = Query("name"),
     order: str = Query("asc"),
 ) -> dict:
+    started = time.perf_counter()
     page, page_size, offset = _page_values(page, page_size)
     session = request.app.state.session_factory()
+    # pre-init for logging even if early exception
+    terms: list[str] = []
+    path_prefixes: list[str] = []
+    exts_from_q: list[str] = []
+    has_fallback = False
+    all_extensions: list[str] = []
+    total = 0
+    returned = 0
     try:
         # Everything-like parsing: space=AND, quotes=phrase, ext:/path: prefixes.
-        terms: list[str] = []
-        path_prefixes: list[str] = []
-        exts_from_q: list[str] = []
         if q and q.strip():
             terms, path_prefixes, exts_from_q = _parse_search_query(q.strip())
         # Short-term fast path: LIKE with ORDER BY name is catastrophically slow
@@ -719,6 +744,36 @@ def search_files(
         else:
             total = session.scalar(count_query) or 0
         rows = session.execute(query.offset(offset).limit(page_size)).all()
+        elapsed_ms = (time.perf_counter() - started) * 1000
+        threshold = getattr(request.app.state.config, "slow_search_threshold_ms", 800)
+        if elapsed_ms >= threshold:
+            try:
+                client = request.client.host if request.client else "-"
+            except Exception:
+                client = "-"
+            # truncate long query for log readability
+            q_log = (q[:200] + "…") if q and len(q) > 200 else q
+            logger.warning(
+                "slow search q=%r terms=%r path_prefixes=%r extensions=%r "
+                "tape_id=%s ext_param=%r entry_type=%s sort=%s order=%s "
+                "page=%s page_size=%s total=%s returned=%s has_fallback=%s duration_ms=%.1f client=%s",
+                q_log,
+                terms,
+                path_prefixes,
+                all_extensions,
+                tape_id,
+                extension,
+                entry_type,
+                sort,
+                order,
+                page,
+                page_size,
+                total,
+                len(rows),
+                has_fallback,
+                elapsed_ms,
+                client,
+            )
         return {
             "items": [_file_payload(item, barcode, name) for item, barcode, name in rows],
             "page": page,

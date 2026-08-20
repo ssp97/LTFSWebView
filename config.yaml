@@ -12,6 +12,10 @@ logging:
   path: logs/app.log
   level: INFO
 
+search:
+  # 超过该耗时（毫秒）的搜索将被记录为慢查询（WARNING 级别，含查询参数、是否回退到 LIKE、命中数等）
+  slow_log_threshold_ms: 800
+
 scan:
   batch_size: 1000
   stability_checks: 2
