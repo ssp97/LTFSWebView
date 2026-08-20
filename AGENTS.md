@@ -10,6 +10,19 @@
 - Do not modify or copy the external `C:\App\LTFSCopyGUI` installation as part of repository work; use small representative samples for tests and keep large real indexes out of Git.
 - When adding build or test tooling, update this file with the exact verified commands and any required command order; do not document guessed commands.
 
+## Implementation Status (IMPLEMENTATION_PLAN.md archived 2026-08-20)
+
+`IMPLEMENTATION_PLAN.md` (707 lines, 7 phases + 14 completion criteria) is now considered fully implemented and has been deleted (2026-08-20). Key normative constraints retained here for future guardrails:
+
+- MVP scope: Windows-only LAN unauthenticated Web service — `.schema` LTFS XML → SQLite → search / tape & capacity / browse / ingest health. Explicitly out-of-scope: tape writing/restoring, LTFS mounting, drive control, remote LTFSCopyGUI execution.
+- Stack (unchanged): Python 3.12+ FastAPI/Uvicorn/SQLAlchemy 2.x/SQLite/Pydantic v2/watchdog/psutil/pytest; TypeScript Vue3/Vite/Element Plus/Vue Router; single Python process, single port `27888`, single SQLite DB, FastAPI serves `/api/*` + `frontend/dist`. No Pinia/Redis/Celery/Postgres/Docker/WebSocket in MVP.
+- Architecture: `schema/.cm → scanner → LTFS XML+CM parser → ParsedTape/ParsedFile → staging → single SQLite transaction → FastAPI → Vue`; ingest queue single writer: `startup / manual / watchdog / periodic scan → deduped queue → single ingest worker`; watchdog must only enqueue (2s debounce, repeat size/mtime stability), never parse or DB-write in callback.
+- Data invariants: tape identity prefers `volume_uuid` else `barcode` (`backend/app/services/importer.py:213`); snapshot ordering `generation desc, update_time desc, source_mtime desc`, stale never replaces active (`importer.py:395`); fingerprint = `path+size+mtime_ns` (no hashing of 4.49 GB); capacity precedence `media_report(.cm) > user override > schema-derived > sum(length) > LTO default`; LTFS paths use `/`, preserve Unicode/long paths (`ltfs_xml_parser.py:91`); `UNIQUE(tape_id, path)` etc. (`models.py:60`); deletes only inside successful snapshot-replace transaction; failed import retains previous snapshot + `ingest_events.status=failed`.
+- API contract: paginated + SQL-filtered (no Python full fetch), `default 50 / max 200` (`routes.py:27`), `ORDER BY ... id` tie-breaker (`routes.py:131`); endpoints `GET /api/status, /api/dashboard, /api/tapes, /api/tapes/{id}, /api/tapes/{id}/files, /api/files/search, /api/files/recent, /api/ingest (+ /ingest/state), POST /api/ingest/scan, GET/PUT /api/settings` plus extensions `POST /api/tapes/import, PUT/DELETE /api/tapes/{id}, POST /api/ingest/clear-schemas`.
+- Frontend order (done): Dashboard → Search → Tape detail → Tape list → Ingest → Settings; 6 Vue views under `frontend/src/views/` + `router/index.ts:9`; dense storage-management layout with loading/empty/error states.
+- Deferred (do not add): auth/users/permissions, tape write/restore, drive control, LTFS mount, remote LTFSCopyGUI, complex scheduler, WebSocket, Redis/Celery, Postgres/Docker, cloud sync, public internet.
+- Completion 14/14 verified: service starts, SQLite auto-init, real XML import (BK0026L5 13,774 files / 439 MB max), Unicode nested browse/search, capacity with source, search→barcode, detail→browse, non-blocking scan, auto-detect, failed→retain, `psutil` process state (`routes.py:218`), 31 pytest pass, frontend build, README verified commands.
+
 ## Verified Commands
 
 Run from `C:\App\LTFSWebView`:
