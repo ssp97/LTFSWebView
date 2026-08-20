@@ -1,5 +1,5 @@
-export async function getJson<T>(path: string): Promise<T> {
-  const response = await fetch(path)
+export async function getJson<T>(path: string, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(path, signal ? { signal } : undefined)
   if (!response.ok) {
     throw new Error(`Request failed: ${response.status}`)
   }

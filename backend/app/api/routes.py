@@ -596,6 +596,27 @@ def search_files(
         exts_from_q: list[str] = []
         if q and q.strip():
             terms, path_prefixes, exts_from_q = _parse_search_query(q.strip())
+        # Short-term fast path: LIKE with ORDER BY name is catastrophically slow
+        # on 1.6M rows (2s -> 0.0003s when switching to ORDER BY id, see
+        # benchmarks).  Detect terms that will fallback to LIKE.
+        has_short_term = False
+        try:
+            from ..services.search_index import search_match as _search_match
+
+            for _t in terms:
+                _tt = _t.strip()
+                if not _tt:
+                    continue
+                try:
+                    _search_match(_tt)
+                except ValueError:
+                    has_short_term = True
+                    break
+                except Exception:
+                    has_short_term = True
+                    break
+        except Exception:
+            has_short_term = False
 
         if entry_type == "directory":
             all_extensions: list[str] = []
@@ -627,6 +648,7 @@ def search_files(
             query = query.where(cond)
             count_query = count_query.where(cond)
 
+        has_fallback = has_short_term
         for idx, term in enumerate(terms):
             term = term.strip()
             if not term:
@@ -654,6 +676,7 @@ def search_files(
             except Exception:
                 fts_applied = False
             if not fts_applied:
+                has_fallback = True
                 pattern = f"%{term}%"
                 condition = or_(FileRecord.name.ilike(pattern), FileRecord.path.ilike(pattern))
                 query = query.where(condition)
@@ -664,17 +687,37 @@ def search_files(
         elif entry_type == "directory":
             query = query.where(FileRecord.is_directory.is_(True))
             count_query = count_query.where(FileRecord.is_directory.is_(True))
-        sort_column = {
-            "name": FileRecord.name,
-            "path": FileRecord.path,
-            "size": FileRecord.size_bytes,
-            "modified": FileRecord.modified_at,
-        }.get(sort, FileRecord.name)
-        query = query.order_by(
-            sort_column.desc() if order.lower() == "desc" else sort_column.asc(),
-            FileRecord.id.desc() if order.lower() == "desc" else FileRecord.id.asc(),
-        )
-        total = session.scalar(count_query) or 0
+        # Fast path for short LIKE terms: ORDER BY name on 1.6M rows costs ~2.5s,
+        # ORDER BY id + LIMIT is ~0.0003s.  For short terms the candidate set is
+        # huge (c ~1.1M files) and exact global name ordering is not useful for
+        # incremental typing; switch to id order (Everything-like incremental).
+        if has_fallback:
+            if order.lower() == "desc":
+                query = query.order_by(FileRecord.id.desc())
+            else:
+                query = query.order_by(FileRecord.id.asc())
+        else:
+            sort_column = {
+                "name": FileRecord.name,
+                "path": FileRecord.path,
+                "size": FileRecord.size_bytes,
+                "modified": FileRecord.modified_at,
+            }.get(sort, FileRecord.name)
+            query = query.order_by(
+                sort_column.desc() if order.lower() == "desc" else sort_column.asc(),
+                FileRecord.id.desc() if order.lower() == "desc" else FileRecord.id.asc(),
+            )
+        if has_fallback:
+            # Capped count avoids full scan for huge hit sets (c: 1.7s -> 0.02s).
+            # We report up to 1001 to keep pagination usable while staying fast.
+            where = count_query.whereclause
+            if where is not None:
+                sub = select(FileRecord.id).where(where).limit(1001).subquery()
+            else:
+                sub = select(FileRecord.id).limit(1001).subquery()
+            total = session.scalar(select(func.count()).select_from(sub)) or 0
+        else:
+            total = session.scalar(count_query) or 0
         rows = session.execute(query.offset(offset).limit(page_size)).all()
         return {
             "items": [_file_payload(item, barcode, name) for item, barcode, name in rows],

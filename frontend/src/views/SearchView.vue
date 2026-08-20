@@ -24,6 +24,14 @@ const trimmedKeyword = computed(() => keyword.value.trim())
 
 let debounceTimer: ReturnType<typeof setTimeout> | null = null
 let searchSeq = 0
+let abortController: AbortController | null = null
+
+function getDebounceDelay(query: string): number {
+  const len = query.trim().length
+  if (len === 0) return 0
+  if (len <= 2) return 150
+  return 300
+}
 
 function escapeHtml(value: string): string {
   return value.replace(/[&<>"']/g, (char) => {
@@ -85,6 +93,12 @@ async function doSearch() {
     return
   }
   const seq = ++searchSeq
+  // Abort previous in-flight request (Everything-like incremental, avoid queueing slow LIKE)
+  if (abortController) {
+    abortController.abort()
+  }
+  abortController = new AbortController()
+  const signal = abortController.signal
   loading.value = true
   try {
     const params = new URLSearchParams({ page: String(page.value), page_size: String(pageSize), sort: sort.value, order: order.value })
@@ -92,12 +106,15 @@ async function doSearch() {
     if (extension.value.trim()) params.set('extension', extension.value.trim())
     if (tapeId.value) params.set('tape_id', tapeId.value)
     params.set('entry_type', entryType.value)
-    const data = await getJson<Page<FileRecord>>(`/api/files/search?${params}`)
+    const data = await getJson<Page<FileRecord>>(`/api/files/search?${params}`, signal)
     if (seq !== searchSeq) return
     results.value = data
     error.value = null
   } catch (cause) {
     if (seq !== searchSeq) return
+    // Ignore abort errors - new search already started
+    if (cause instanceof DOMException && cause.name === 'AbortError') return
+    if (cause instanceof Error && cause.name === 'AbortError') return
     error.value = cause instanceof Error ? cause.message : t('searchFailed')
   } finally {
     if (seq === searchSeq) loading.value = false
@@ -106,11 +123,12 @@ async function doSearch() {
 
 function scheduleSearch() {
   if (debounceTimer) clearTimeout(debounceTimer)
+  const delay = getDebounceDelay(trimmedKeyword.value)
   debounceTimer = setTimeout(() => {
     debounceTimer = null
     page.value = 1
     void doSearch()
-  }, 300)
+  }, delay)
 }
 
 function immediateSearch() {
@@ -144,6 +162,10 @@ watch(keyword, (value) => {
       debounceTimer = null
     }
     // Invalidate any in-flight request
+    if (abortController) {
+      abortController.abort()
+      abortController = null
+    }
     searchSeq += 1
     results.value = null
     loading.value = false
@@ -179,6 +201,10 @@ onMounted(async () => {
 
 onBeforeUnmount(() => {
   if (debounceTimer) clearTimeout(debounceTimer)
+  if (abortController) {
+    abortController.abort()
+    abortController = null
+  }
   // Invalidate pending request
   searchSeq += 1
 })
