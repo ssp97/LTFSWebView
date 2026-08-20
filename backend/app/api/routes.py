@@ -7,6 +7,8 @@ import tempfile
 from pathlib import Path
 from typing import Optional
 
+import re
+
 import psutil
 from fastapi import APIRouter, Body, File, HTTPException, Query, Request, UploadFile
 from sqlalchemy import func, or_, select, text
@@ -26,6 +28,135 @@ def _page_values(page: int, page_size: int):
     page = max(page, 1)
     page_size = min(max(page_size, 1), 200)
     return page, page_size, (page - 1) * page_size
+
+
+def _tokenize_query(raw: str) -> list[tuple[str, bool]]:
+    """Split raw query into tokens, respecting quoted phrases.
+
+    Returns list of (token, is_quoted) where ``is_quoted`` is True when the
+    token was enclosed in ``\"`` or ``'`` – used to keep phrase contiguity.
+    """
+
+    tokens: list[tuple[str, bool]] = []
+    current: list[str] = []
+    in_double = False
+    in_single = False
+    token_quoted = False
+    for ch in raw:
+        if ch == '"' and not in_single:
+            if in_double:
+                in_double = False
+                token_quoted = True
+            else:
+                in_double = True
+            continue
+        if ch == "'" and not in_double:
+            if in_single:
+                in_single = False
+                token_quoted = True
+            else:
+                in_single = True
+            continue
+        if ch.isspace() and not in_double and not in_single:
+            if current:
+                tokens.append(("".join(current), token_quoted))
+                current = []
+                token_quoted = False
+            continue
+        current.append(ch)
+    if current:
+        tokens.append(("".join(current), token_quoted))
+    return [(t, q) for t, q in tokens if t]
+
+
+def _parse_search_query(raw: str) -> tuple[list[str], list[str], list[str]]:
+    """Parse Everything-like free-text query.
+
+    Returns ``(terms, path_prefixes, extensions)``.
+
+    * ``terms`` – plain search tokens, quoted phrases stay single.
+    * ``path_prefixes`` – values after ``path:``/``parent:``/``infolder:``/``p:``
+      or tokens ending with ``/``/``\\`` (Everything ``documents\\`` style).
+    * ``extensions`` – values after ``ext:`` split by ``;,|``.
+    """
+
+    stripped = raw.strip()
+    lowered_stripped = stripped.lower()
+    # Pure folder prefix without ``path:`` – e.g. ``资料 2026/`` or ``"资料 2026/"``
+    # Everything allows ``documents\\`` style; with spaces the query is quoted.
+    if stripped.endswith(("/", "\\")) and not any(
+        p in lowered_stripped for p in ("ext:", "path:", "parent:", "infolder:", "p:")
+    ):
+        val = stripped.rstrip("/\\").strip()
+        if len(val) >= 2 and ((val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")):
+            val = val[1:-1].strip()
+        # Strip inner quotes that may remain from ``"a b/"`` tokenisation edge
+        val = val.strip('"').strip("'").strip()
+        if val:
+            return [], [val], []
+
+    tokens = _tokenize_query(raw)
+    terms: list[str] = []
+    path_prefixes: list[str] = []
+    extensions: list[str] = []
+    for token, _is_quoted in tokens:
+        lowered = token.lower()
+        if lowered.startswith("ext:"):
+            val = token[4:].strip()
+            if val:
+                for part in re.split(r"[;,|]+", val):
+                    part = part.strip()
+                    if part:
+                        extensions.append(part)
+            continue
+        if any(lowered.startswith(p) for p in ("path:", "parent:", "infolder:", "p:")):
+            _, val = token.split(":", 1)
+            val = val.strip()
+            if val:
+                path_prefixes.append(val)
+            continue
+        if token.endswith("/") or token.endswith("\\"):
+            val = token.rstrip("/\\").strip()
+            if val:
+                path_prefixes.append(val)
+            continue
+        terms.append(token)
+    return terms, path_prefixes, extensions
+
+
+def _split_extensions(value: Optional[str]) -> list[str]:
+    """Split extension filter by ``;,|``/space, normalise to ``.ext`` lower-case."""
+
+    if not value:
+        return []
+    parts = re.split(r"[;,|\s]+", value)
+    result: list[str] = []
+    for part in parts:
+        part = part.strip()
+        if not part:
+            continue
+        if not part.startswith("."):
+            part = "." + part
+        result.append(part.lower())
+    return result
+
+
+def _normalize_extensions(values: list[str]) -> list[str]:
+    """Normalise a list of raw extension strings and deduplicate."""
+
+    seen: set[str] = set()
+    out: list[str] = []
+    for raw in values:
+        raw = raw.strip()
+        if not raw:
+            continue
+        if not raw.startswith("."):
+            raw = "." + raw
+        norm = raw.lower()
+        if norm not in seen:
+            seen.add(norm)
+            out.append(norm)
+    return out
 
 
 def _tape_payload(tape: Tape, report: Optional[MediaReport] = None) -> dict:
@@ -459,41 +590,71 @@ def search_files(
     page, page_size, offset = _page_values(page, page_size)
     session = request.app.state.session_factory()
     try:
-        # Build base query without the free-text term; it will be applied via
-        # FTS when available, otherwise via LIKE.
-        query, count_query = _file_query(
-            session,
-            tape_id,
-            None,
-            None if entry_type == "directory" else extension,
-            None,
-        )
-        if q:
+        # Everything-like parsing: space=AND, quotes=phrase, ext:/path: prefixes.
+        terms: list[str] = []
+        path_prefixes: list[str] = []
+        exts_from_q: list[str] = []
+        if q and q.strip():
+            terms, path_prefixes, exts_from_q = _parse_search_query(q.strip())
+
+        if entry_type == "directory":
+            all_extensions: list[str] = []
+        else:
+            explicit_exts = _split_extensions(extension)
+            all_extensions = _normalize_extensions(exts_from_q + explicit_exts)
+
+        # Base query with tape filter only; q/extension/path applied below.
+        query, count_query = _file_query(session, tape_id, None, None, None)
+
+        if all_extensions:
+            if len(all_extensions) == 1:
+                query = query.where(FileRecord.extension == all_extensions[0])
+                count_query = count_query.where(FileRecord.extension == all_extensions[0])
+            else:
+                query = query.where(FileRecord.extension.in_(all_extensions))
+                count_query = count_query.where(FileRecord.extension.in_(all_extensions))
+
+        for prefix in path_prefixes:
+            norm = prefix.replace("\\", "/").strip().strip("/")
+            if not norm:
+                continue
+            cond = or_(
+                FileRecord.path == norm,
+                FileRecord.path.ilike(f"{norm}/%"),
+                FileRecord.parent_path == norm,
+                FileRecord.parent_path.ilike(f"{norm}/%"),
+            )
+            query = query.where(cond)
+            count_query = count_query.where(cond)
+
+        for idx, term in enumerate(terms):
+            term = term.strip()
+            if not term:
+                continue
             fts_applied = False
             try:
                 from ..services.search_index import search_match
 
-                table, match = search_match(q)
-                # Check that the derived index exists – it is rebuildable and
-                # may not have been created yet.
+                table, match = search_match(term)
                 exists = session.execute(
                     text("SELECT name FROM sqlite_master WHERE type='table' AND name=:name"),
                     {"name": table},
                 ).scalar_one_or_none()
                 if exists and match:
+                    # Use distinct bind name per term to avoid collision.
+                    param_name = f"fts_match_{idx}"
                     fts_where = text(
-                        f"files.id IN (SELECT rowid FROM {table} WHERE {table} MATCH :fts_match)"
-                    ).bindparams(fts_match=match)
+                        f"files.id IN (SELECT rowid FROM {table} WHERE {table} MATCH :{param_name})"
+                    ).bindparams(**{param_name: match})
                     query = query.where(fts_where)
                     count_query = count_query.where(fts_where)
                     fts_applied = True
             except ValueError:
                 fts_applied = False
             except Exception:
-                # Any FTS error must not break search – fall back to LIKE.
                 fts_applied = False
             if not fts_applied:
-                pattern = "%%%s%%" % q
+                pattern = f"%{term}%"
                 condition = or_(FileRecord.name.ilike(pattern), FileRecord.path.ilike(pattern))
                 query = query.where(condition)
                 count_query = count_query.where(condition)
