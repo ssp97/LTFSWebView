@@ -1,3 +1,4 @@
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 from sqlalchemy import select
@@ -193,3 +194,40 @@ def test_scanner_clears_schema_files_but_preserves_media_reports(tmp_path: Path)
     assert not (source_root / "nested" / "one.schema").exists()
     assert not (source_root / "two.SCHEMA").exists()
     assert (source_root / "nested" / "one.cm").exists()
+
+
+def test_concurrent_multithreaded_imports_do_not_leak_staging_attachments(tmp_path: Path) -> None:
+    config, engine = _database(tmp_path)
+    template = SCHEMA.read_text(encoding="utf-8")
+    sources = []
+    for index in range(6):
+        barcode = f"MT{index:04d}L5"
+        schema_path = tmp_path / f"{barcode}.schema"
+        schema_path.write_text(
+            template.replace("XM0001L5", barcode).replace(
+                "fixture-volume-0001", f"fixture-volume-mt-{index:04d}"
+            ),
+            encoding="utf-8",
+        )
+        sources.append(schema_path)
+
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        first_round = list(executor.map(lambda path: import_schema(engine, path, config), sources))
+    assert all(item.status == "success" for item in first_round), first_round
+
+    # Force a second concurrent round reusing pooled connections to verify DETACH succeeded.
+    with ThreadPoolExecutor(max_workers=6) as executor:
+        second_round = list(
+            executor.map(lambda path: import_schema(engine, path, config, force=True), sources)
+        )
+    assert all(item.status == "success" for item in second_round), second_round
+
+    assert list(tmp_path.glob("ltfs-staging-*.db")) == []
+
+    session = session_factory(engine)()
+    try:
+        tapes = session.scalars(select(Tape)).all()
+        assert len(tapes) == 6
+        assert all(tape.file_count == 2 and tape.directory_count == 1 for tape in tapes)
+    finally:
+        session.close()

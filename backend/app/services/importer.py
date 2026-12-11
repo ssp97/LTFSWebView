@@ -5,6 +5,8 @@ import logging
 import os
 import sqlite3
 import tempfile
+import threading
+import uuid
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -23,6 +25,7 @@ from ..parsers.models import MediaReport as ParsedMediaReport
 
 
 logger = logging.getLogger(__name__)
+_DB_IMPORT_LOCK = threading.Lock()
 
 
 @dataclass(frozen=True)
@@ -237,18 +240,43 @@ def _media_report_values(report: ParsedMediaReport):
     }
 
 
+def _attach_staging(connection, staging_path: Path, stage_alias: str) -> None:
+    """Attach staging database on the underlying DBAPI connection outside a transaction."""
+
+    raw_conn = connection.connection.driver_connection
+    raw_conn.execute(f'ATTACH DATABASE ? AS "{stage_alias}"', (str(staging_path),))
+    if connection.in_transaction():
+        connection.commit()
+
+
+def _detach_staging(connection, stage_alias: str) -> None:
+    """Detach staging database from the same connection, invalidating it if detach fails."""
+
+    try:
+        if connection.in_transaction():
+            connection.rollback()
+        raw_conn = connection.connection.driver_connection
+        if raw_conn.in_transaction:
+            raw_conn.rollback()
+        raw_conn.execute(f'DETACH DATABASE "{stage_alias}"')
+        if connection.in_transaction():
+            connection.commit()
+    except Exception as exc:
+        logger.warning("failed to detach staging database %s: %s", stage_alias, exc)
+        connection.invalidate()
+
+
 def _insert_staged_files(
     session: Session,
-    staging_path: Path,
+    stage_alias: str,
     tape_id: int,
     snapshot_id: int,
 ) -> int:
     """Copy staged rows inside SQLite instead of materializing them in Python."""
 
     connection = session.connection()
-    connection.exec_driver_sql("ATTACH DATABASE ? AS ltfs_stage", (str(staging_path),))
     insert_result = connection.exec_driver_sql(
-        """
+        f"""
         INSERT INTO files (
             tape_id, snapshot_id, path, parent_path, name, extension,
             size_bytes, created_at_source, modified_at, accessed_at,
@@ -258,7 +286,7 @@ def _insert_staged_files(
                size_bytes, created_at_source, modified_at, accessed_at,
                checksum, file_uid, is_directory,
                CURRENT_TIMESTAMP, CURRENT_TIMESTAMP
-        FROM ltfs_stage.staged_files
+        FROM "{stage_alias}".staged_files
         """,
         (tape_id, snapshot_id),
     )
@@ -343,12 +371,15 @@ def import_schema(
                 staged_count = staging.execute("SELECT COUNT(*) FROM staged_files").fetchone()[0]
                 if staged_count != 0:
                     raise SchemaParseError("staging count mismatch for empty snapshot")
-            staged_files, staged_directories = staging.execute(
+            staged_files, staged_directories, used_bytes = staging.execute(
                 "SELECT SUM(CASE WHEN is_directory = 0 THEN 1 ELSE 0 END), "
-                "SUM(CASE WHEN is_directory = 1 THEN 1 ELSE 0 END) FROM staged_files"
+                "SUM(CASE WHEN is_directory = 1 THEN 1 ELSE 0 END), "
+                "COALESCE(SUM(CASE WHEN is_directory = 0 THEN size_bytes ELSE 0 END), 0) "
+                "FROM staged_files"
             ).fetchone()
             staged_files = staged_files or 0
             staged_directories = staged_directories or 0
+            used_bytes = used_bytes or 0
             if staged_files != parsed.file_count or staged_directories != parsed.directory_count:
                 raise SchemaParseError(
                     "staging count mismatch: parsed %d/%d, staged %d/%d"
@@ -358,6 +389,8 @@ def import_schema(
         except Exception:
             staging.rollback()
             raise
+        staging.close()
+        staging = None
         final_stat_result = source.stat()
         if (
             final_stat_result.st_size != stat_result.st_size
@@ -375,158 +408,156 @@ def import_schema(
             else infer_lto_generation(parsed.barcode, source.stem)
         )
 
-        session = session_factory(engine)()
-        stage_attached = False
+        stage_alias = "ltfs_stage_%s" % uuid.uuid4().hex[:12]
         success_tape_id: Optional[int] = None
         success_result: Optional[ImportResult] = None
-        try:
-            with session.begin():
-                identity = _identity_key(parsed.barcode, parsed.volume_uuid)
-                tape = _find_tape(session, parsed.barcode, parsed.volume_uuid, identity)
-                if tape is None:
-                    tape = Tape(identity_key=identity, barcode=parsed.barcode, label=parsed.barcode)
-                    session.add(tape)
-                    session.flush()
-                elif tape.identity_key != identity:
-                    tape.identity_key = identity
+        with _DB_IMPORT_LOCK:
+            with engine.connect() as conn:
+                stage_attached = False
+                session = Session(bind=conn, expire_on_commit=False)
+                try:
+                    _attach_staging(conn, staging_path, stage_alias)
+                    stage_attached = True
+                    with session.begin():
+                        identity = _identity_key(parsed.barcode, parsed.volume_uuid)
+                        tape = _find_tape(session, parsed.barcode, parsed.volume_uuid, identity)
+                        if tape is None:
+                            tape = Tape(identity_key=identity, barcode=parsed.barcode, label=parsed.barcode)
+                            session.add(tape)
+                            session.flush()
+                        elif tape.identity_key != identity:
+                            tape.identity_key = identity
 
-                current = session.get(TapeSnapshot, tape.active_snapshot_id) if tape.active_snapshot_id else None
-                candidate_key = _snapshot_key(parsed.generation, parsed.update_time, stat_result.st_mtime_ns)
-                if current is not None:
-                    current_key = _snapshot_key(current.generation, current.update_time, current.source_mtime)
-                    if candidate_key <= current_key and not force:
-                        status = "duplicate" if (
-                            current.source_file == str(source.resolve())
-                            and current.source_size == stat_result.st_size
-                            and current.source_mtime == stat_result.st_mtime_ns
-                        ) else "stale"
-                        _ensure_source_record(session, source, stat_result, status, None, False)
-                        _record_event(session, source, "import", status, started)
-                        return ImportResult(status, str(source.resolve()), tape_id=tape.id)
+                        current = session.get(TapeSnapshot, tape.active_snapshot_id) if tape.active_snapshot_id else None
+                        candidate_key = _snapshot_key(parsed.generation, parsed.update_time, stat_result.st_mtime_ns)
+                        if current is not None:
+                            current_key = _snapshot_key(current.generation, current.update_time, current.source_mtime)
+                            if candidate_key <= current_key and not force:
+                                status = "duplicate" if (
+                                    current.source_file == str(source.resolve())
+                                    and current.source_size == stat_result.st_size
+                                    and current.source_mtime == stat_result.st_mtime_ns
+                                ) else "stale"
+                                _ensure_source_record(session, source, stat_result, status, None, False)
+                                _record_event(session, source, "import", status, started)
+                                return ImportResult(status, str(source.resolve()), tape_id=tape.id)
 
-                snapshot = TapeSnapshot(
-                    tape_id=tape.id,
-                    source_file=str(source.resolve()),
-                    source_size=stat_result.st_size,
-                    source_mtime=stat_result.st_mtime_ns,
-                    volume_uuid=parsed.volume_uuid,
-                    generation=parsed.generation,
-                    update_time=parsed.update_time,
-                    partition=parsed.partition,
-                    start_block=parsed.start_block,
-                    mode=parsed.mode,
-                    status="valid",
-                    file_count=parsed.file_count,
-                    directory_count=parsed.directory_count,
-                    parsed_at=_now(),
-                    created_at=_now(),
-                )
-                session.add(snapshot)
-                session.flush()
-
-                previous_file_count = tape.file_count or 0
-                session.execute(delete(FileRecord).where(FileRecord.tape_id == tape.id))
-                stage_attached = True
-                inserted = _insert_staged_files(
-                    session, staging_path, tape.id, snapshot.id
-                )
-                if inserted != staged_files + staged_directories:
-                    raise RuntimeError("staged file insertion count mismatch")
-
-                used_bytes = staging.execute(
-                    "SELECT COALESCE(SUM(size_bytes), 0) FROM staged_files WHERE is_directory = 0"
-                ).fetchone()[0]
-                tape.barcode = parsed.barcode
-                tape.volume_uuid = parsed.volume_uuid
-                tape.label = parsed.barcode
-                tape.generation = parsed.generation
-                if not tape.lto_generation_manual and detected_lto_generation is not None:
-                    tape.lto_generation = detected_lto_generation
-                tape.used_bytes = used_bytes
-                tape.file_count = parsed.file_count
-                tape.directory_count = parsed.directory_count
-                tape.status = "active"
-                tape.active_snapshot_id = snapshot.id
-                tape.last_seen_at = _now()
-                tape.last_indexed_at = _now()
-                if report is not None:
-                    session.add(
-                        MediaReport(
+                        snapshot = TapeSnapshot(
                             tape_id=tape.id,
-                            source_file=str(report.source_file.resolve()),
-                            barcode=report.barcode,
-                            format=report.format,
-                            serial_number=report.serial_number,
-                            capacity_bytes=report.capacity_bytes,
-                            used_bytes=report.used_bytes,
-                            free_bytes=report.free_bytes,
-                            capacity_loss_bytes=report.capacity_loss_bytes,
-                            load_count=report.load_count,
-                            total_read_bytes=report.total_read_bytes,
-                            total_write_bytes=report.total_write_bytes,
-                            partition_details_json=json.dumps(
-                                [item.__dict__ for item in report.partitions], ensure_ascii=False
-                            ),
+                            source_file=str(source.resolve()),
+                            source_size=stat_result.st_size,
+                            source_mtime=stat_result.st_mtime_ns,
+                            volume_uuid=parsed.volume_uuid,
+                            generation=parsed.generation,
+                            update_time=parsed.update_time,
+                            partition=parsed.partition,
+                            start_block=parsed.start_block,
+                            mode=parsed.mode,
+                            status="valid",
+                            file_count=parsed.file_count,
+                            directory_count=parsed.directory_count,
                             parsed_at=_now(),
+                            created_at=_now(),
                         )
-                    )
-                    for key, value in _media_report_values(report).items():
-                        setattr(tape, key, value)
-                else:
-                    # No media report: fall back to LTO capacity estimate if we
-                    # know the generation (from barcode / manual), otherwise
-                    # keep the legacy file_length_sum marker (no total capacity).
-                    try:
-                        from .capacity import estimate_tape_capacity
-                    except ImportError:
-                        estimate_tape_capacity = None  # type: ignore
-                    estimated = None
-                    if estimate_tape_capacity is not None:
-                        # Use the effective tape generation (respects manual flag)
-                        estimated = estimate_tape_capacity(tape.lto_generation, used_bytes)
-                    if estimated is not None and estimated[0] is not None:
-                        cap, free, est_source = estimated
-                        tape.capacity_bytes = cap
-                        tape.free_bytes = free
-                        tape.capacity_source = est_source
-                    else:
-                        tape.capacity_source = "file_length_sum"
-                        tape.capacity_bytes = None
-                        tape.free_bytes = None
+                        session.add(snapshot)
+                        session.flush()
 
-                _ensure_source_record(session, source, stat_result, "imported", None, True)
-                _record_event(
-                    session,
-                    source,
-                    "import",
-                    "success",
-                    started,
-                    items_added=parsed.file_count + parsed.directory_count,
-                    items_updated=previous_file_count,
-                    items_deleted=previous_file_count,
-                )
-                success_result = ImportResult(
-                    "success",
-                    str(source.resolve()),
-                    tape_id=tape.id,
-                    snapshot_id=snapshot.id,
-                    file_count=parsed.file_count,
-                    directory_count=parsed.directory_count,
-                )
-                success_tape_id = tape.id
+                        previous_file_count = tape.file_count or 0
+                        session.execute(delete(FileRecord).where(FileRecord.tape_id == tape.id))
+                        inserted = _insert_staged_files(
+                            session, stage_alias, tape.id, snapshot.id
+                        )
+                        if inserted != staged_files + staged_directories:
+                            raise RuntimeError("staged file insertion count mismatch")
+
+                        tape.barcode = parsed.barcode
+                        tape.volume_uuid = parsed.volume_uuid
+                        tape.label = parsed.barcode
+                        tape.generation = parsed.generation
+                        if not tape.lto_generation_manual and detected_lto_generation is not None:
+                            tape.lto_generation = detected_lto_generation
+                        tape.used_bytes = used_bytes
+                        tape.file_count = parsed.file_count
+                        tape.directory_count = parsed.directory_count
+                        tape.status = "active"
+                        tape.active_snapshot_id = snapshot.id
+                        tape.last_seen_at = _now()
+                        tape.last_indexed_at = _now()
+                        if report is not None:
+                            session.add(
+                                MediaReport(
+                                    tape_id=tape.id,
+                                    source_file=str(report.source_file.resolve()),
+                                    barcode=report.barcode,
+                                    format=report.format,
+                                    serial_number=report.serial_number,
+                                    capacity_bytes=report.capacity_bytes,
+                                    used_bytes=report.used_bytes,
+                                    free_bytes=report.free_bytes,
+                                    capacity_loss_bytes=report.capacity_loss_bytes,
+                                    load_count=report.load_count,
+                                    total_read_bytes=report.total_read_bytes,
+                                    total_write_bytes=report.total_write_bytes,
+                                    partition_details_json=json.dumps(
+                                        [item.__dict__ for item in report.partitions], ensure_ascii=False
+                                    ),
+                                    parsed_at=_now(),
+                                )
+                            )
+                            for key, value in _media_report_values(report).items():
+                                setattr(tape, key, value)
+                        else:
+                            # No media report: fall back to LTO capacity estimate if we
+                            # know the generation (from barcode / manual), otherwise
+                            # keep the legacy file_length_sum marker (no total capacity).
+                            try:
+                                from .capacity import estimate_tape_capacity
+                            except ImportError:
+                                estimate_tape_capacity = None  # type: ignore
+                            estimated = None
+                            if estimate_tape_capacity is not None:
+                                # Use the effective tape generation (respects manual flag)
+                                estimated = estimate_tape_capacity(tape.lto_generation, used_bytes)
+                            if estimated is not None and estimated[0] is not None:
+                                cap, free, est_source = estimated
+                                tape.capacity_bytes = cap
+                                tape.free_bytes = free
+                                tape.capacity_source = est_source
+                            else:
+                                tape.capacity_source = "file_length_sum"
+                                tape.capacity_bytes = None
+                                tape.free_bytes = None
+
+                        _ensure_source_record(session, source, stat_result, "imported", None, True)
+                        _record_event(
+                            session,
+                            source,
+                            "import",
+                            "success",
+                            started,
+                            items_added=parsed.file_count + parsed.directory_count,
+                            items_updated=previous_file_count,
+                            items_deleted=previous_file_count,
+                        )
+                        success_result = ImportResult(
+                            "success",
+                            str(source.resolve()),
+                            tape_id=tape.id,
+                            snapshot_id=snapshot.id,
+                            file_count=parsed.file_count,
+                            directory_count=parsed.directory_count,
+                        )
+                        success_tape_id = tape.id
+                finally:
+                    session.close()
+                    if stage_attached:
+                        _detach_staging(conn, stage_alias)
             # Commit has succeeded; rebuild the derived search segment best-effort.
             if success_tape_id is not None and success_result is not None:
                 _rebuild_tape_search_index_best_effort(engine, success_tape_id, config)
                 return success_result
             # Fallback (should not happen) – still return whatever we have.
             return success_result  # type: ignore[return-value]
-        finally:
-            if stage_attached:
-                try:
-                    session.connection().exec_driver_sql("DETACH DATABASE ltfs_stage")
-                except Exception:
-                    pass
-            session.close()
     except Exception as exc:
         return _record_failure(engine, source, started, str(exc), stat_result)
     finally:
